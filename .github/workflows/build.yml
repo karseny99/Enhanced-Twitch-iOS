@@ -42,7 +42,7 @@ jobs:
       - name: Install dependencies
         if: ${{ inputs.create_release }}
         run: |
-          sudo rm -rf /var/lib/apt/lists/*   # <--- Добавьте эту строчку первой
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
           sudo apt update
           sudo apt install -y build-essential checkinstall git autoconf automake libtool-bin rsync llvm xmlstarlet
           curl -L https://github.com/libimobiledevice/libplist/releases/download/2.4.0/libplist-2.4.0.tar.bz2 | bzip2 -d | tar -x
