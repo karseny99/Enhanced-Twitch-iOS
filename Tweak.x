@@ -255,15 +255,18 @@ BOOL twab_isExternalPlayback(void) {
               }] resume];
   return YES;
 }
-- (BOOL)resourceLoader:(AVAssetResourceLoader *)resourceLoader
-    shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)loadingRequest {
-  return ![self handleLoadingRequest:loadingRequest] ? %orig : YES;
+- (BOOL)resourceLoader:(AVAssetResourceLoader *)resourceLoader shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)loadingRequest {
+  if ([self handleLoadingRequest:loadingRequest]) {
+    return YES;
+  }
+  return %orig;
 }
-- (BOOL)resourceLoader:(AVAssetResourceLoader *)resourceLoader
-    shouldWaitForRenewalOfRequestedResource:(AVAssetResourceRenewalRequest *)renewalRequest {
-  return ![self handleLoadingRequest:renewalRequest] ? %orig : YES;
+- (BOOL)resourceLoader:(AVAssetResourceLoader *)resourceLoader shouldWaitForRenewalOfRequestedResource:(AVAssetResourceLoadingRequest *)renewalRequest {
+  if ([self handleLoadingRequest:renewalRequest]) {
+    return YES;
+  }
+  return %orig;
 }
-%end
 
 %hook AVPlayer
 - (instancetype)init {
