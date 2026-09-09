@@ -267,6 +267,7 @@ BOOL twab_isExternalPlayback(void) {
   }
   return %orig;
 }
+%end
 
 %hook AVPlayer
 - (instancetype)init {
