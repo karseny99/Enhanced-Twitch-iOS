@@ -223,12 +223,12 @@ BOOL twab_isExternalPlayback(void) {
   NSURLComponents *components = [NSURLComponents componentsWithURL:URL resolvingAgainstBaseURL:YES];
   components.scheme = @"twab";
   URL = components.URL;
-  if ((self = (%orig))) {
+  self = %orig;
+  if (self) {
     [self.resourceLoader setDelegate:assetResourceLoaderDelegate
-                            queue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)];
+                              queue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)];
   }
-  return self;
-}
+  return self;}
 %end
 
 // Asset resource loader delegate hook — present in older Twitch versions; silently skipped if missing.
@@ -267,7 +267,8 @@ BOOL twab_isExternalPlayback(void) {
 
 %hook AVPlayer
 - (instancetype)init {
-  if ((self = (%orig))) {
+  self = %orig;
+  if (self) {
     [self addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:NULL];
   }
   return self;
@@ -361,7 +362,8 @@ static void twab_clearFollowingAds(id self) {
 - (instancetype)initWithGraphQL:(_TtC9TwitchKit9TKGraphQL *)graphQL
                    themeManager:(id)themeManager {
   if (![tweakDefaults boolForKey:TWABKeyAdBlockEnabled]) return %orig;
-  if ((self = (%orig))) twab_clearFollowingAds(self);
+  self = %orig;
+  if (self) twab_clearFollowingAds(self);
   return self;
 }
 // 23.x – 28.x (3-arg)
@@ -369,7 +371,8 @@ static void twab_clearFollowingAds(id self) {
                    themeManager:(id)themeManager
                   urlController:(_TtC6Twitch13URLController *)urlController {
   if (![tweakDefaults boolForKey:TWABKeyAdBlockEnabled]) return %orig;
-  if ((self = (%orig))) twab_clearFollowingAds(self);
+  self = %orig;
+  if (self) twab_clearFollowingAds(self);
   return self;
 }
 // 29.x+ (4-arg)
@@ -378,7 +381,8 @@ static void twab_clearFollowingAds(id self) {
                   urlController:(_TtC6Twitch13URLController *)urlController
                    isInitialTab:(BOOL)isInitialTab {
   if (![tweakDefaults boolForKey:TWABKeyAdBlockEnabled]) return %orig;
-  if ((self = (%orig))) twab_clearFollowingAds(self);
+  self = %orig;
+  if (self) twab_clearFollowingAds(self);
   return self;
 }
 %end
