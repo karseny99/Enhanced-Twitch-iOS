@@ -43,14 +43,14 @@ jobs:
         if: ${{ inputs.create_release }}
         run: |
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt update
+          sudo apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::AllowInsecureRepositories=true || true
           sudo apt install -y build-essential checkinstall git autoconf automake libtool-bin rsync llvm xmlstarlet
           curl -L https://github.com/libimobiledevice/libplist/releases/download/2.4.0/libplist-2.4.0.tar.bz2 | bzip2 -d | tar -x
           cd libplist*
           ./configure
           sudo make install
           sudo ldconfig
-
+          
       - name: Download IPA (Auto)
         if: ${{ inputs.create_release && !inputs.ipa_url }}
         uses: level3tjg/decryptedappstore-action@main
