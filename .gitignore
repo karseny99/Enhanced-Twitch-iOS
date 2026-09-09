@@ -1,0 +1,6 @@
+*.ipa
+.theos/
+packages/
+*.dSYM
+Resources
+CHANGELOG.technical.md
