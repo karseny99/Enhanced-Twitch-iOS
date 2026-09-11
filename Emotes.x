@@ -57,7 +57,7 @@ extern NSUserDefaults *tweakDefaults;
 // always < 10 digits (~hundreds of millions) so no collision risk.
 
 static NSString *const TWAB_GLOBAL_ROOM = @"__global__";
-static const NSUInteger TWAB_MAX_ROOMS = 50;
+static const NSUInteger kMaxCachedRooms = 10;
 
 static NSString *twab_lastRequestedEmoteID = nil;
 static NSLock *twab_emoteLock = nil;
@@ -76,18 +76,48 @@ static dispatch_queue_t twab_emoteQueue(void) {
     return q;
 }
 
-static NSMutableDictionary<NSString *, NSDictionary *> *twab_byWord(void) {
+static void twab_evictOldestRoomsLocked(void) {
+    // Очистка по лимиту комнат теперь выполняется автоматически в twab_registerEmote
+}
+
+static NSMutableDictionary *twab_byWord(void) {
     static NSMutableDictionary *m;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ m = [NSMutableDictionary dictionary]; });
     return m;
 }
 
+static NSMutableDictionary *twab_roomFakeIds(void) {
+    static NSMutableDictionary *m;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ m = [NSMutableDictionary dictionary]; });
+    return m;
+}
+
+// Хранилище: roomId -> { word -> entry }
+static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *twab_roomEmotesStorage(void) {
+    static NSMutableDictionary *storage = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        storage = [NSMutableDictionary dictionary];
+    });
+    return storage;
+}
+
+// Обратная карта для подмены URL при запросе к CDN: fakeId -> entry
 static NSMutableDictionary<NSString *, NSDictionary *> *twab_byFakeId(void) {
     static NSMutableDictionary *m;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ m = [NSMutableDictionary dictionary]; });
     return m;
+}
+
+// Очередь комнат для лимита (FIFO)
+static NSMutableArray<NSString *> *twab_lruRooms(void) {
+    static NSMutableArray *a;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ a = [NSMutableArray array]; });
+    return a;
 }
 
 static NSMutableSet<NSString *> *twab_loadedRooms(void) {
@@ -97,27 +127,6 @@ static NSMutableSet<NSString *> *twab_loadedRooms(void) {
     return s;
 }
 
-// LRU order of room IDs (oldest at index 0). Mutated only under the emote
-// queue's barrier.
-static NSMutableArray<NSString *> *twab_lruRooms(void) {
-    static NSMutableArray *a;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ a = [NSMutableArray array]; });
-    return a;
-}
-
-// room -> set of fakeIds registered against that room. Used by eviction to
-// reverse-look up which entries to drop.
-static NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *twab_roomFakeIds(void) {
-    static NSMutableDictionary *m;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ m = [NSMutableDictionary dictionary]; });
-    return m;
-}
-
-// Monotonically increasing synthetic ID generator. Starts at 9_000_000_000 so
-// it never collides with real Twitch numeric IDs (which top out around
-// 3 billion as of 2025) or with v2 ids (which contain underscores).
 static uint64_t twab_nextSyntheticId(void) {
     static _Atomic uint64_t counter = 9000000000;
     return atomic_fetch_add(&counter, 1);
@@ -136,57 +145,78 @@ static void twab_registerEmote(NSString *word, NSString *provider,
                                BOOL animated) {
     if (!word.length || !provider.length || !realId.length) return;
     NSString *roomKey = room.length ? room : TWAB_GLOBAL_ROOM;
+    
     dispatch_barrier_async(twab_emoteQueue(), ^{
-        if (twab_byWord()[word]) return;
+        NSMutableDictionary *storage = twab_roomEmotesStorage();
+        
+        // Получаем или создаем хранилище слов для конкретной комнаты
+        NSMutableDictionary *roomWords = storage[roomKey];
+        if (!roomWords) {
+            roomWords = [NSMutableDictionary dictionary];
+            storage[roomKey] = roomWords;
+            
+            // Если это не глобальная комната, управляем лимитом LRU
+            if (![roomKey isEqualToString:TWAB_GLOBAL_ROOM]) {
+                NSMutableArray *lru = twab_lruRooms();
+                [lru removeObject:roomKey];
+                [lru addObject:roomKey];
+                
+                // Вытесняем самую старую комнату, если превысили лимит
+                while (lru.count > kMaxCachedRooms) {
+                    NSString *evicted = lru.firstObject;
+                    [lru removeObjectAtIndex:0];
+                    [storage removeObjectForKey:evicted];
+                    [twab_loadedRooms() removeObject:evicted];
+                    
+                    os_log(OS_LOG_DEFAULT,
+                           "[TWAB-Emote] evicted room=%{public}@", evicted);
+                }
+            }
+        }
+        
+        // Если смайл для этой комнаты уже есть — не перезаписываем
+        if (roomWords[word]) return;
+        
         NSString *fakeId = [NSString stringWithFormat:@"%llu", twab_nextSyntheticId()];
-        twab_byWord()[word] = @{@"provider": provider,
-                                @"id": realId,
-                                @"fake": fakeId,
-                                @"animated": @(animated)};
-        twab_byFakeId()[fakeId] = @{@"provider": provider,
-                                    @"id": realId,
-                                    @"word": word,
-                                    @"room": roomKey,
-                                    @"animated": @(animated)};
-        NSMutableSet *set = twab_roomFakeIds()[roomKey];
-        if (!set) {
-            set = [NSMutableSet set];
-            twab_roomFakeIds()[roomKey] = set;
-        }
-        [set addObject:fakeId];
+        NSDictionary *entry = @{
+            @"provider": provider,
+            @"id": realId,
+            @"fake": fakeId,
+            @"word": word,
+            @"room": roomKey,
+            @"animated": @(animated)
+        };
+        
+        roomWords[word] = entry;
+        twab_byFakeId()[fakeId] = entry;
     });
 }
 
-// Drop the oldest room beyond TWAB_MAX_ROOMS. Caller must already hold the
-// emote queue's barrier. Globals (TWAB_GLOBAL_ROOM) are not in the LRU
-// array, so they're never considered for eviction.
-static void twab_evictOldestRoomsLocked(void) {
-    NSMutableArray *lru = twab_lruRooms();
-    while (lru.count > TWAB_MAX_ROOMS) {
-        NSString *evicted = lru.firstObject;
-        [lru removeObjectAtIndex:0];
-        [twab_loadedRooms() removeObject:evicted];
-        NSSet *fakeIds = [twab_roomFakeIds()[evicted] copy];
-        for (NSString *fakeId in fakeIds) {
-            NSDictionary *entry = twab_byFakeId()[fakeId];
-            NSString *word = entry[@"word"];
-            if (word) [twab_byWord() removeObjectForKey:word];
-            [twab_byFakeId() removeObjectForKey:fakeId];
-        }
-        [twab_roomFakeIds() removeObjectForKey:evicted];
-        os_log(OS_LOG_DEFAULT,
-               "[TWAB-Emote] evicted room=%{public}@ emotes=%lu",
-               evicted, (unsigned long)fakeIds.count);
-    }
-}
-
-static NSString *twab_fakeIdForWord(NSString *word) {
-    __block NSString *result = nil;
+// Поиск смайла: сначала проверяем чат текущей комнаты, если нет — смотрим глобальные
+static NSString *twab_fakeIdForWord(NSString *word, NSString *roomId) {
+    if (!word) return nil;
+    
+    __block NSString *fakeId = nil;
     dispatch_sync(twab_emoteQueue(), ^{
-        NSDictionary *e = twab_byWord()[word];
-        result = e ? e[@"fake"] : nil;
+        NSMutableDictionary *storage = twab_roomEmotesStorage();
+        
+        // 1. Ищем в комнате пользователя
+        if (roomId) {
+            NSDictionary *roomWords = storage[roomId];
+            if (roomWords && roomWords[word]) {
+                fakeId = roomWords[word][@"fake"];
+                return;
+            }
+        }
+        
+        // 2. Если не нашли, ищем в глобальных смайлах
+        NSDictionary *globalWords = storage[TWAB_GLOBAL_ROOM];
+        if (globalWords && globalWords[word]) {
+            fakeId = globalWords[word][@"fake"];
+        }
     });
-    return result;
+    
+    return fakeId;
 }
 
 static NSDictionary *twab_entryForFakeId(NSString *fakeId) {
@@ -529,9 +559,9 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
                         NSString *emoteID = [bodyStr substringWithRange:NSMakeRange(start, end - start)];
                         
                         [twab_emoteLock lock];
-                        twab_lastRequestedEmoteID = emoteID;
-                        [twab_emoteLock unlock];
-                        
+                        twab_lastRequestedEmoteID = [emoteID copy];
+                        [twab_emoteLock unlock];                        
+
                         os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Intercepted EmoteCard request for ID: %{public}@", emoteID);
                     }
                 }
@@ -695,14 +725,15 @@ static void twab_observeIRCLine(NSString *line) {
 static NSString *twab_cleanModifiers(NSString *text) {
     if (!text.length) return text;
 
-    // Unavailable modificators
     static NSSet<NSString *> *modifiers = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        modifiers = [NSSet setWithArray:@[
-            @"r!", @"l!", @"v!", @"h!", @"s!", @"w!", @"c!", @"p!"
-        ]];
+        modifiers = [NSSet setWithObjects:@"r!", @"l!", @"v!", @"h!", @"s!", @"w!", @"c!", @"p!", nil];
     });
+
+    if (![text containsString:@"!"]) {
+        return text;
+    }
 
     NSArray<NSString *> *words = [text componentsSeparatedByString:@" "];
     NSMutableArray<NSString *> *cleanWords = [NSMutableArray arrayWithCapacity:words.count];
@@ -741,7 +772,8 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSString *roomId = twab_extractTag(tagsPart, @"room-id");
     if (roomId.length) twab_loadChannelEmotes(roomId);
 
-    NSMutableArray<NSString *> *newEntries = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *emotesMap = [NSMutableDictionary dictionary];
+    
     NSUInteger utf16Len = text.length;
     NSUInteger codePointIndex = 0;
     NSUInteger wordStartCodePoint = 0;
@@ -756,11 +788,17 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
             NSUInteger wordUTF16Len = i - wordStartUTF16;
             if (wordUTF16Len > 0) {
                 NSString *word = [text substringWithRange:NSMakeRange(wordStartUTF16, wordUTF16Len)];
-                NSString *fakeId = twab_fakeIdForWord(word);
+                
+                NSString *fakeId = twab_fakeIdForWord(word, roomId); 
+                
                 if (fakeId) {
                     NSUInteger end = codePointIndex - 1;
-                    [newEntries addObject:[NSString stringWithFormat:@"%@:%lu-%lu",
-                                           fakeId, (unsigned long)wordStartCodePoint, (unsigned long)end]];
+                    NSString *rangeStr = [NSString stringWithFormat:@"%lu-%lu", (unsigned long)wordStartCodePoint, (unsigned long)end];
+                    
+                    if (!emotesMap[fakeId]) {
+                        emotesMap[fakeId] = [NSMutableArray array];
+                    }
+                    [emotesMap[fakeId] addObject:rangeStr];
                 }
             }
             wordStartUTF16 = i + 1;
@@ -774,12 +812,19 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
         codePointIndex++;
     }
 
-    if (newEntries.count == 0) {
+    if (emotesMap.count == 0) {
         if ([text isEqualToString:rawText]) return nil; 
         return [linePrefix stringByAppendingString:text];
     }
 
+    NSMutableArray<NSString *> *newEntries = [NSMutableArray array];
+    for (NSString *fakeId in emotesMap) {
+        NSString *ranges = [emotesMap[fakeId] componentsJoinedByString:@","];
+        [newEntries addObject:[NSString stringWithFormat:@"%@:%@", fakeId, ranges]];
+    }
+
     NSString *combined = [newEntries componentsJoinedByString:@"/"];
+    
     NSString *newTags;
     NSRange emotesTag = [tagsPart rangeOfString:@"emotes="];
     if (emotesTag.location == NSNotFound) {
@@ -788,15 +833,10 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
         NSUInteger valStart = emotesTag.location + emotesTag.length;
         NSRange semicolon = [tagsPart rangeOfString:@";"
                                             options:0
-                                              range:NSMakeRange(valStart,
-                                                                 tagsPart.length - valStart)];
-        NSUInteger valEnd = (semicolon.location == NSNotFound) ? tagsPart.length
-                                                               : semicolon.location;
-        NSString *existing = [tagsPart substringWithRange:NSMakeRange(valStart,
-                                                                      valEnd - valStart)];
-        NSString *newVal = existing.length
-            ? [existing stringByAppendingFormat:@"/%@", combined]
-            : combined;
+                                              range:NSMakeRange(valStart, tagsPart.length - valStart)];
+        NSUInteger valEnd = (semicolon.location == NSNotFound) ? tagsPart.length : semicolon.location;
+        NSString *existing = [tagsPart substringWithRange:NSMakeRange(valStart, valEnd - valStart)];
+        NSString *newVal = existing.length ? [existing stringByAppendingFormat:@"/%@", combined] : combined;
         newTags = [NSString stringWithFormat:@"%@emotes=%@%@",
                    [tagsPart substringToIndex:emotesTag.location],
                    newVal,
@@ -812,7 +852,6 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
 // reached through either the public class or the private subclass. Without
 // the associated-object marker, we'd double-wrap the handler whenever both
 // hook sites fire for the same call, processing the message twice.
-typedef void (^twab_recvHandler)(NSURLSessionWebSocketMessage *, NSError *);
 
 static void twab_markMessageDeleted(UIView *view, NSString *targetText) {
     for (UIView *subview in view.subviews) {
@@ -841,6 +880,8 @@ static void twab_markMessageDeleted(UIView *view, NSString *targetText) {
 }
 
 static char twab_handlerWrappedKey;
+
+typedef void (^twab_recvHandler)(NSURLSessionWebSocketMessage *message, NSError *error);
 
 static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
     if (!h) return h;
