@@ -228,115 +228,115 @@ static void twab_load7TVSet(NSString *url, NSString *room) {
     }] resume];
 }
 
-static void twab_loadBTTVChannel(NSString *roomId) {
-    if (!roomId.length) return;
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
-        @"https://api.betterttv.net/3/cached/users/twitch/%@", roomId]];
-    [[NSURLSession.sharedSession dataTaskWithURL:url
-                              completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (e || !d) {
-            os_log_error(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV channel fetch failed room=%{public}@ err=%{public}@",
-                         roomId, e.localizedDescription);
-            return;
-        }
-        id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-        if (![j isKindOfClass:NSDictionary.class]) return;
-        NSUInteger n = 0;
-        for (NSString *key in @[ @"channelEmotes", @"sharedEmotes" ]) {
-            id arr = j[key];
-            if (![arr isKindOfClass:NSArray.class]) continue;
-            for (id em in arr) {
-                if (![em isKindOfClass:NSDictionary.class]) continue;
-                NSString *code = em[@"code"];
-                NSString *eid = em[@"id"];
-                // BTTV: imageType == "gif" → animated; "png" → static.
-                NSString *imgType = em[@"imageType"];
-                BOOL animated = [imgType isKindOfClass:NSString.class] &&
-                                [imgType isEqualToString:@"gif"];
-                if ([code isKindOfClass:NSString.class] && code.length &&
-                    [eid isKindOfClass:NSString.class] && eid.length) {
-                    twab_registerEmote(code, @"bttv", eid, roomId, animated);
-                    n++;
-                }
-            }
-        }
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV channel +%lu room=%{public}@",
-               (unsigned long)n, roomId);
-    }] resume];
-}
+// static void twab_loadBTTVChannel(NSString *roomId) {
+//     if (!roomId.length) return;
+//     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+//         @"https://api.betterttv.net/3/cached/users/twitch/%@", roomId]];
+//     [[NSURLSession.sharedSession dataTaskWithURL:url
+//                               completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+//         if (e || !d) {
+//             os_log_error(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV channel fetch failed room=%{public}@ err=%{public}@",
+//                          roomId, e.localizedDescription);
+//             return;
+//         }
+//         id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+//         if (![j isKindOfClass:NSDictionary.class]) return;
+//         NSUInteger n = 0;
+//         for (NSString *key in @[ @"channelEmotes", @"sharedEmotes" ]) {
+//             id arr = j[key];
+//             if (![arr isKindOfClass:NSArray.class]) continue;
+//             for (id em in arr) {
+//                 if (![em isKindOfClass:NSDictionary.class]) continue;
+//                 NSString *code = em[@"code"];
+//                 NSString *eid = em[@"id"];
+//                 // BTTV: imageType == "gif" → animated; "png" → static.
+//                 NSString *imgType = em[@"imageType"];
+//                 BOOL animated = [imgType isKindOfClass:NSString.class] &&
+//                                 [imgType isEqualToString:@"gif"];
+//                 if ([code isKindOfClass:NSString.class] && code.length &&
+//                     [eid isKindOfClass:NSString.class] && eid.length) {
+//                     twab_registerEmote(code, @"bttv", eid, roomId, animated);
+//                     n++;
+//                 }
+//             }
+//         }
+//         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV channel +%lu room=%{public}@",
+//                (unsigned long)n, roomId);
+//     }] resume];
+// }
 
-static void twab_loadBTTVGlobal(void) {
-    NSURL *url = [NSURL URLWithString:@"https://api.betterttv.net/3/cached/emotes/global"];
-    [[NSURLSession.sharedSession dataTaskWithURL:url
-                              completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (e || !d) {
-            os_log_error(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV global fetch failed err=%{public}@",
-                         e.localizedDescription);
-            return;
-        }
-        id list = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-        if (![list isKindOfClass:NSArray.class]) return;
-        NSUInteger n = 0;
-        for (id em in list) {
-            if (![em isKindOfClass:NSDictionary.class]) continue;
-            NSString *code = em[@"code"];
-            NSString *eid = em[@"id"];
-            NSString *imgType = em[@"imageType"];
-            BOOL animated = [imgType isKindOfClass:NSString.class] &&
-                            [imgType isEqualToString:@"gif"];
-            if ([code isKindOfClass:NSString.class] && code.length &&
-                [eid isKindOfClass:NSString.class] && eid.length) {
-                twab_registerEmote(code, @"bttv", eid, nil, animated);
-                n++;
-            }
-        }
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV global +%lu", (unsigned long)n);
-    }] resume];
-}
+// static void twab_loadBTTVGlobal(void) {
+//     NSURL *url = [NSURL URLWithString:@"https://api.betterttv.net/3/cached/emotes/global"];
+//     [[NSURLSession.sharedSession dataTaskWithURL:url
+//                               completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+//         if (e || !d) {
+//             os_log_error(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV global fetch failed err=%{public}@",
+//                          e.localizedDescription);
+//             return;
+//         }
+//         id list = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+//         if (![list isKindOfClass:NSArray.class]) return;
+//         NSUInteger n = 0;
+//         for (id em in list) {
+//             if (![em isKindOfClass:NSDictionary.class]) continue;
+//             NSString *code = em[@"code"];
+//             NSString *eid = em[@"id"];
+//             NSString *imgType = em[@"imageType"];
+//             BOOL animated = [imgType isKindOfClass:NSString.class] &&
+//                             [imgType isEqualToString:@"gif"];
+//             if ([code isKindOfClass:NSString.class] && code.length &&
+//                 [eid isKindOfClass:NSString.class] && eid.length) {
+//                 twab_registerEmote(code, @"bttv", eid, nil, animated);
+//                 n++;
+//             }
+//         }
+//         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV global +%lu", (unsigned long)n);
+//     }] resume];
+// }
 
-static void twab_loadFFZSet(NSString *url, NSString *room) {
-    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url]
-                              completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (e || !d) {
-            os_log_error(OS_LOG_DEFAULT, "[TWAB-Emote] FFZ fetch failed url=%{public}@ err=%{public}@",
-                         url, e.localizedDescription);
-            return;
-        }
-        id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-        if (![j isKindOfClass:NSDictionary.class]) return;
-        id sets = j[@"sets"];
-        if (![sets isKindOfClass:NSDictionary.class]) return;
-        NSUInteger n = 0;
-        for (NSString *setKey in sets) {
-            id setVal = sets[setKey];
-            if (![setVal isKindOfClass:NSDictionary.class]) continue;
-            id arr = setVal[@"emoticons"];
-            if (![arr isKindOfClass:NSArray.class]) continue;
-            for (id em in arr) {
-                if (![em isKindOfClass:NSDictionary.class]) continue;
-                NSString *name = em[@"name"];
-                NSNumber *idNum = em[@"id"];
-                // FFZ: animated emotes have an `animated` dict of
-                // {scale: cdn_path}. Static emotes have it null/absent.
-                id animatedDict = em[@"animated"];
-                BOOL animated = [animatedDict isKindOfClass:NSDictionary.class] &&
-                                ((NSDictionary *)animatedDict).count > 0;
-                if ([name isKindOfClass:NSString.class] && name.length &&
-                    [idNum isKindOfClass:NSNumber.class]) {
-                    twab_registerEmote(name, @"ffz", idNum.stringValue, room, animated);
-                    n++;
-                }
-            }
-        }
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] FFZ +%lu %{public}@", (unsigned long)n, url);
-    }] resume];
-}
+// static void twab_loadFFZSet(NSString *url, NSString *room) {
+//     [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url]
+//                               completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+//         if (e || !d) {
+//             os_log_error(OS_LOG_DEFAULT, "[TWAB-Emote] FFZ fetch failed url=%{public}@ err=%{public}@",
+//                          url, e.localizedDescription);
+//             return;
+//         }
+//         id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+//         if (![j isKindOfClass:NSDictionary.class]) return;
+//         id sets = j[@"sets"];
+//         if (![sets isKindOfClass:NSDictionary.class]) return;
+//         NSUInteger n = 0;
+//         for (NSString *setKey in sets) {
+//             id setVal = sets[setKey];
+//             if (![setVal isKindOfClass:NSDictionary.class]) continue;
+//             id arr = setVal[@"emoticons"];
+//             if (![arr isKindOfClass:NSArray.class]) continue;
+//             for (id em in arr) {
+//                 if (![em isKindOfClass:NSDictionary.class]) continue;
+//                 NSString *name = em[@"name"];
+//                 NSNumber *idNum = em[@"id"];
+//                 // FFZ: animated emotes have an `animated` dict of
+//                 // {scale: cdn_path}. Static emotes have it null/absent.
+//                 id animatedDict = em[@"animated"];
+//                 BOOL animated = [animatedDict isKindOfClass:NSDictionary.class] &&
+//                                 ((NSDictionary *)animatedDict).count > 0;
+//                 if ([name isKindOfClass:NSString.class] && name.length &&
+//                     [idNum isKindOfClass:NSNumber.class]) {
+//                     twab_registerEmote(name, @"ffz", idNum.stringValue, room, animated);
+//                     n++;
+//                 }
+//             }
+//         }
+//         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] FFZ +%lu %{public}@", (unsigned long)n, url);
+//     }] resume];
+// }
 
 // Fetch global emote sets — called once at startup.
 static void twab_loadGlobalEmotes(void) {
     twab_load7TVSet(@"https://7tv.io/v3/emote-sets/global", nil);
-    twab_loadBTTVGlobal();
-    twab_loadFFZSet(@"https://api.frankerfacez.com/v1/set/global", nil);
+    // twab_loadBTTVGlobal();
+    // twab_loadFFZSet(@"https://api.frankerfacez.com/v1/set/global", nil);
 }
 
 // Fetch channel-specific emote sets for a given Twitch room id. Fully async —
@@ -356,8 +356,8 @@ static void twab_loadChannelEmotes(NSString *roomId) {
         [lru addObject:room];
         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] loading channel room=%{public}@", room);
         twab_load7TVSet([NSString stringWithFormat:@"https://7tv.io/v3/users/twitch/%@", room], room);
-        twab_loadBTTVChannel(room);
-        twab_loadFFZSet([NSString stringWithFormat:@"https://api.frankerfacez.com/v1/room/id/%@", room], room);
+        // twab_loadBTTVChannel(room);
+        // twab_loadFFZSet([NSString stringWithFormat:@"https://api.frankerfacez.com/v1/room/id/%@", room], room);
         twab_evictOldestRoomsLocked();
     });
 }
@@ -408,19 +408,9 @@ void twab_reloadEmotes(void) {
 // (no extension). The flag drives the path.
 static NSURL *twab_computeEmoteCDNURL(NSString *provider, NSString *realId, BOOL animated) {
     if ([provider isEqualToString:@"7tv"]) {
-        NSString *ext = animated ? @"gif" : @"webp";
+        NSString *ext = animated ? @"gif" : @"png";
         return [NSURL URLWithString:[NSString stringWithFormat:
             @"https://cdn.7tv.app/emote/%@/2x.%@", realId, ext]];
-    }
-    if ([provider isEqualToString:@"bttv"])
-        return [NSURL URLWithString:[NSString stringWithFormat:
-            @"https://cdn.betterttv.net/emote/%@/2x", realId]];
-    if ([provider isEqualToString:@"ffz"]) {
-        if (animated)
-            return [NSURL URLWithString:[NSString stringWithFormat:
-                @"https://cdn.frankerfacez.com/emote/%@/animated/2.gif", realId]];
-        return [NSURL URLWithString:[NSString stringWithFormat:
-            @"https://cdn.frankerfacez.com/emote/%@/2", realId]];
     }
     return nil;
 }
@@ -437,6 +427,10 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     NSString *realId = entry[@"id"];
     NSNumber *animBox = entry[@"animated"];
     BOOL animated = [animBox isKindOfClass:NSNumber.class] && [animBox boolValue];
+
+    os_log(OS_LOG_DEFAULT, "[TWAB-EMOTE-REWRITE]  provider=%{public}@ realID=%{public}@ animated=%{public}s",
+    provider, realId, animated ? "YES" : "NO");
+
     return twab_computeEmoteCDNURL(provider, realId, animated);
 }
 
@@ -636,15 +630,15 @@ static NSString *twab_extractTag(NSString *tagsPart, NSString *key) {
 // Count grapheme clusters over a range. Close enough to Unicode code points
 // for normal chat content (emoji ZWJ sequences differ, but those are rare
 // in chat text and Twitch's parser is grapheme-cluster oriented anyway).
-static NSUInteger twab_charCount(NSString *s, NSRange range) {
-    __block NSUInteger n = 0;
-    [s enumerateSubstringsInRange:range
-                          options:NSStringEnumerationByComposedCharacterSequences
-                       usingBlock:^(NSString *sub, NSRange r, NSRange er, BOOL *stop) {
-        n++;
-    }];
-    return n;
-}
+// static NSUInteger twab_charCount(NSString *s, NSRange range) {
+//     __block NSUInteger n = 0;
+//     [s enumerateSubstringsInRange:range
+//                           options:NSStringEnumerationByComposedCharacterSequences
+//                        usingBlock:^(NSString *sub, NSRange r, NSRange er, BOOL *stop) {
+//         n++;
+//     }];
+//     return n;
+// }
 
 // Observe non-PRIVMSG lines (ROOMSTATE etc.) for room-id so we can preload
 // channel emotes before any chat message arrives.
@@ -658,6 +652,30 @@ static void twab_observeIRCLine(NSString *line) {
     if (roomId.length) twab_loadChannelEmotes(roomId);
 }
 
+static NSString *twab_cleanModifiers(NSString *text) {
+    if (!text.length) return text;
+
+    // Unavailable modificators
+    static NSSet<NSString *> *modifiers = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        modifiers = [NSSet setWithArray:@[
+            @"r!", @"l!", @"v!", @"h!", @"s!", @"w!", @"c!", @"p!"
+        ]];
+    });
+
+    NSArray<NSString *> *words = [text componentsSeparatedByString:@" "];
+    NSMutableArray<NSString *> *cleanWords = [NSMutableArray arrayWithCapacity:words.count];
+
+    for (NSString *word in words) {
+        if (![modifiers containsObject:[word lowercaseString]]) {
+            [cleanWords addObject:word];
+        }
+    }
+
+    return [cleanWords componentsJoinedByString:@" "];
+}
+
 static NSString *twab_injectIRCEmotes(NSString *line) {
     if (![line hasPrefix:@"@"]) return nil;
     NSRange privmsg = [line rangeOfString:@" PRIVMSG #"];
@@ -666,38 +684,61 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSRange textSep = [line rangeOfString:@" :"
                                   options:0
                                     range:NSMakeRange(privmsg.location,
-                                                       line.length - privmsg.location)];
+                                                      line.length - privmsg.location)];
     if (textSep.location == NSNotFound) return nil;
     NSUInteger textStart = textSep.location + 2;
     if (textStart >= line.length) return nil;
-    NSString *text = [line substringFromIndex:textStart];
+
+    NSString *rawText = [line substringFromIndex:textStart];
+    NSString *text = twab_cleanModifiers(rawText);
+
+    NSString *linePrefix = [line substringToIndex:textStart];
 
     NSRange tagsEnd = [line rangeOfString:@" :"];
     if (tagsEnd.location == NSNotFound) return nil;
     NSString *tagsPart = [line substringToIndex:tagsEnd.location];
 
-    // Kick off channel emote load on first sight of a new room-id.
     NSString *roomId = twab_extractTag(tagsPart, @"room-id");
     if (roomId.length) twab_loadChannelEmotes(roomId);
 
-    // Scan words for matches. Positions are code-point-based, so we track a
-    // grapheme-cluster cursor separately from any UTF-16 indexing.
     NSMutableArray<NSString *> *newEntries = [NSMutableArray array];
-    NSArray<NSString *> *words = [text componentsSeparatedByString:@" "];
-    NSUInteger codePos = 0;
-    for (NSString *word in words) {
-        NSUInteger wordLen = twab_charCount(word, NSMakeRange(0, word.length));
-        NSString *fakeId = twab_fakeIdForWord(word);
-        if (fakeId && wordLen > 0) {
-            NSUInteger end = codePos + wordLen - 1;
-            [newEntries addObject:[NSString stringWithFormat:@"%@:%lu-%lu",
-                                   fakeId, (unsigned long)codePos, (unsigned long)end]];
-        }
-        codePos += wordLen + 1;  // +1 for the space separator
-    }
-    if (newEntries.count == 0) return nil;
+    NSUInteger utf16Len = text.length;
+    NSUInteger codePointIndex = 0;
+    NSUInteger wordStartCodePoint = 0;
+    NSUInteger wordStartUTF16 = 0;
 
-    // Append our entries to the existing emotes= value (or add the tag if missing).
+    for (NSUInteger i = 0; i <= utf16Len; ) {
+        BOOL isEnd = (i == utf16Len);
+        unichar c = isEnd ? ' ' : [text characterAtIndex:i];
+        BOOL isSpace = (c == ' ');
+
+        if (isSpace || isEnd) {
+            NSUInteger wordUTF16Len = i - wordStartUTF16;
+            if (wordUTF16Len > 0) {
+                NSString *word = [text substringWithRange:NSMakeRange(wordStartUTF16, wordUTF16Len)];
+                NSString *fakeId = twab_fakeIdForWord(word);
+                if (fakeId) {
+                    NSUInteger end = codePointIndex - 1;
+                    [newEntries addObject:[NSString stringWithFormat:@"%@:%lu-%lu",
+                                           fakeId, (unsigned long)wordStartCodePoint, (unsigned long)end]];
+                }
+            }
+            wordStartUTF16 = i + 1;
+            wordStartCodePoint = codePointIndex + 1;
+        }
+
+        if (isEnd) break;
+
+        BOOL isSurrogate = (c >= 0xD800 && c <= 0xDBFF) && (i + 1 < utf16Len);
+        i += isSurrogate ? 2 : 1;
+        codePointIndex++;
+    }
+
+    if (newEntries.count == 0) {
+        if ([text isEqualToString:rawText]) return nil; 
+        return [linePrefix stringByAppendingString:text];
+    }
+
     NSString *combined = [newEntries componentsJoinedByString:@"/"];
     NSString *newTags;
     NSRange emotesTag = [tagsPart rangeOfString:@"emotes="];
@@ -710,7 +751,7 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
                                               range:NSMakeRange(valStart,
                                                                  tagsPart.length - valStart)];
         NSUInteger valEnd = (semicolon.location == NSNotFound) ? tagsPart.length
-                                                                : semicolon.location;
+                                                               : semicolon.location;
         NSString *existing = [tagsPart substringWithRange:NSMakeRange(valStart,
                                                                       valEnd - valStart)];
         NSString *newVal = existing.length
@@ -721,9 +762,10 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
                    newVal,
                    [tagsPart substringFromIndex:valEnd]];
     }
-    return [newTags stringByAppendingString:[line substringFromIndex:tagsEnd.location]];
-}
 
+    NSString *lineMiddle = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
+    return [newTags stringByAppendingFormat:@"%@%@", lineMiddle, text];
+}
 // Wrap the completion handler to rewrite each received text frame.
 //
 // The same WebSocket task can have its `receiveMessageWithCompletionHandler:`

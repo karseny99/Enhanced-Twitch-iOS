@@ -22,7 +22,6 @@ BOOL twab_isAdHost(NSString *host) {
   dispatch_once(&once, ^{
     exact = [NSSet setWithObjects:
       @"edge.ads.twitch.tv",
-      @"spade.twitch.tv",
       @"secure-sts-prod.imrworldwide.com",
       nil];
     suffixes = @[ @"amazon-adsystem.com" ];
@@ -274,14 +273,43 @@ BOOL twab_isExternalPlayback(void) {
   self = %orig;
   if (self) {
     [self addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:NULL];
+    
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+      dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *window = nil;
+        for (UIWindowScene *scene in [UIApplication sharedApplication].connectedScenes) {
+          if (scene.activationState == UISceneActivationStateForegroundActive) {
+            for (UIWindow *win in scene.windows) {
+              if (win.isKeyWindow) {
+                window = win;
+                break;
+              }
+            }
+          }
+        }
+        if (!window) {
+          window = [UIApplication sharedApplication].windows.firstObject;
+        }
+        UIViewController *rootVC = window.rootViewController;
+        while (rootVC.presentedViewController) {
+          rootVC = rootVC.presentedViewController;
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"TwitchAdBlock"
+                                                                        message:@"Tweak is working!"
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"ОК" style:UIAlertActionStyleDefault handler:nil]];
+        [rootVC presentViewController:alert animated:YES completion:nil];
+      });
+    });
   }
   return self;
 }
 %new
 - (void)observeValueForKeyPath:(NSString *)keyPath
-                      ofObject:(id)object
-                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
-                       context:(void *)context {
+                       ofObject:(id)object
+                         change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                        context:(void *)context {
   if ([keyPath isEqualToString:@"status"] &&
       [change[NSKeyValueChangeNewKey] integerValue] == AVPlayerStatusReadyToPlay)
     [self play];
@@ -420,17 +448,40 @@ static void twab_clearFollowingAds(id self) {
 // Browse sub (BrowseViewController): TWLaunchSubTab >= 0 AND parent tab
 //   == 1 → call selectViewControllerAtIndex:.
 %hook _TtC6Twitch16TabBarController
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        if (![tweakDefaults objectForKey:TWABKeyLaunchTab]) return;
-        NSInteger idx = [tweakDefaults integerForKey:TWABKeyLaunchTab];
-        UITabBarController *tbc = (UITabBarController *)self;
-        if (idx >= 0 && idx < (NSInteger)tbc.viewControllers.count) {
-            tbc.selectedIndex = (NSUInteger)idx;
+- (void)viewDidLoad {
+  %orig;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    dispatch_async(dispatch_get_main_queue(), ^{
+      UIWindow *window = nil;
+      for (UIWindowScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+          for (UIWindow *win in scene.windows) {
+            if (win.isKeyWindow) {
+              window = win;
+              break;
+            }
+          }
         }
+      }
+      if (!window) window = [UIApplication sharedApplication].windows.firstObject;
+      UIViewController *rootVC = window.rootViewController;
+      while (rootVC.presentedViewController) {
+        rootVC = rootVC.presentedViewController;
+      }
+
+      NSDictionary *infoDict = [[NSBundle mainBundle] infoDictionary];
+      NSString *version = infoDict[@"CFBundleShortVersionString"] ?: @"1.0";
+      NSString *build = infoDict[@"CFBundleVersion"] ?: @"1";
+      NSString *message = [NSString stringWithFormat:@"Tweak loaded!\nTwitch v%@ (%@)", version, build];
+
+      UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"TwitchAdBlock"
+                                                                      message:message
+                                                               preferredStyle:UIAlertControllerStyleAlert];
+      [alert addAction:[UIAlertAction actionWithTitle:@"ОК" style:UIAlertActionStyleDefault handler:nil]];
+      [rootVC presentViewController:alert animated:YES completion:nil];
     });
+  });
 }
 %end
 
@@ -867,3 +918,23 @@ static void twab_checkClass(const char *name) {
         "[TWAB] missing hook target: neither TKURLSessionClient nor Apollo.URLSessionClient");
   }
 }
+
+
+%hook _TtC6Twitch15ChatMessageCell
+
+- (void)layoutSubviews {
+    %orig;
+    
+    UIView *cellView = (UIView *)self;
+    if ([cellView respondsToSelector:@selector(message)]) {
+        id msg = [cellView performSelector:@selector(message)];
+        os_log(OS_LOG_DEFAULT, "[TWAB-Message] room=%{public}@", msg);
+        if ([msg respondsToSelector:@selector(isDeleted)] && [msg performSelector:@selector(isDeleted)]) {
+            cellView.alpha = 0.5;
+        } else {
+            cellView.alpha = 1.0;
+        }
+    }
+}
+
+%end
