@@ -30,6 +30,13 @@
 #import <os/log.h>
 #import <objc/runtime.h>
 #import <stdatomic.h>
+
+#import <UIKit/UIKit.h>
+#import <ImageIO/CGImageSource.h>
+#import <ImageIO/CGImageProperties.h>
+#import <MobileCoreServices/MobileCoreServices.h>
+
+
 #import "SettingsKeys.h"
 #import "NSURL+TwitchAdBlock.h"
 #import "NSData+TwitchAdBlock.h"
@@ -905,10 +912,6 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return wrapped;
 }
-
-#import <ImageIO/CGImageSource.h>
-#import <ImageIO/CGImageProperties.h>
-#import <MobileCoreServices/MobileCoreServices.h>
 
 static void collectImageViews(UIView *view, NSMutableArray<UIImageView *> *array);
 static UIImage *twab_animatedImageFromData(NSData *data);
