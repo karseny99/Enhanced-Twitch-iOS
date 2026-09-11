@@ -52,6 +52,13 @@ extern NSUserDefaults *tweakDefaults;
 static NSString *const TWAB_GLOBAL_ROOM = @"__global__";
 static const NSUInteger TWAB_MAX_ROOMS = 50;
 
+static NSString *twab_lastRequestedEmoteID = nil;
+static NSLock *twab_emoteLock = nil;
+
+static __attribute__((constructor)) void twab_emoteCardInit() {
+    twab_emoteLock = [[NSLock alloc] init];
+}
+
 static dispatch_queue_t twab_emoteQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -428,8 +435,11 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     NSNumber *animBox = entry[@"animated"];
     BOOL animated = [animBox isKindOfClass:NSNumber.class] && [animBox boolValue];
 
-    os_log(OS_LOG_DEFAULT, "[TWAB-EMOTE-REWRITE]  provider=%{public}@ realID=%{public}@ animated=%{public}s",
-    provider, realId, animated ? "YES" : "NO");
+    NSString *name = entry[@"word"];
+
+    os_log(OS_LOG_DEFAULT, 
+        "[TWAB-EMOTE-REWRITE]  provider=%{public}@ realID=%{public}@ animated=%{public}s name=%{public}@",
+        provider, realId, animated ? "YES" : "NO", name);
 
     return twab_computeEmoteCDNURL(provider, realId, animated);
 }
@@ -498,6 +508,29 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     BOOL emotesOn = [tweakDefaults boolForKey:TWABKeyEmotesEnabled];
 
     if (adBlockOn && twab_isAdHost(request.URL.host)) return nil;
+
+    if (emotesOn && [request.URL.host containsString:@"gql.twitch.tv"]) {
+        NSData *body = request.HTTPBody;
+        if (body) {
+            NSString *bodyStr = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding];
+            if ([bodyStr containsString:@"\"operationName\":\"EmoteCard\""]) {
+                NSRange range = [bodyStr rangeOfString:@"\"emoteID\":\""];
+                if (range.location != NSNotFound) {
+                    NSUInteger start = range.location + range.length;
+                    NSUInteger end = [bodyStr rangeOfString:@"\"" options:0 range:NSMakeRange(start, bodyStr.length - start)].location;
+                    if (end != NSNotFound) {
+                        NSString *emoteID = [bodyStr substringWithRange:NSMakeRange(start, end - start)];
+                        
+                        [twab_emoteLock lock];
+                        twab_lastRequestedEmoteID = emoteID;
+                        [twab_emoteLock unlock];
+                        
+                        os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Intercepted EmoteCard request for ID: %{public}@", emoteID);
+                    }
+                }
+            }
+        }
+    }
 
     // GQL platform spoof — twab_requestDataForRequest: no-ops for non-gql hosts.
     if (adBlockOn) {
@@ -774,6 +807,32 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
 // hook sites fire for the same call, processing the message twice.
 typedef void (^twab_recvHandler)(NSURLSessionWebSocketMessage *, NSError *);
 
+static void twab_markMessageDeleted(UIView *view, NSString *targetText) {
+    for (UIView *subview in view.subviews) {
+        NSString *accLabel = subview.accessibilityLabel;
+        if (accLabel && accLabel.length > 0) {
+            if ([accLabel containsString:targetText]) {
+                os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Found target message in UI: %{public}@", targetText);
+                
+                UIView *targetView = subview;
+                while (targetView.superview) {
+                    NSString *cls = NSStringFromClass([targetView class]);
+                    if ([cls containsString:@"Cell"]) {
+                        break;
+                    }
+                    if ([targetView isKindOfClass:[UIWindow class]]) {
+                        targetView = subview; 
+                        break;
+                    }
+                    targetView = targetView.superview;
+                }
+                targetView.alpha = 0.5;
+            }
+        }
+        twab_markMessageDeleted(subview, targetText);
+    }
+}
+
 static char twab_handlerWrappedKey;
 
 static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
@@ -789,11 +848,6 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
             return;
         }
         NSString *s = msg.string;
-        // Fast bail for non-IRC frames. Twitch IRC lines always start with
-        // `@` (tagged), `:` (prefixed), or a command word — for the chat
-        // socket that's PING/PONG. Anything else is a different protocol
-        // (e.g., a pubsub or graphql subscription frame) and shouldn't be
-        // split-by-CRLF or scanned for emote tokens.
         unichar first = s.length ? [s characterAtIndex:0] : 0;
         if (first != '@' && first != ':' && first != 'P') {
             h(msg, err);
@@ -803,7 +857,39 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
         NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:lines.count];
         BOOL changed = NO;
         for (NSString *line in lines) {
-            twab_observeIRCLine(line);  // ROOMSTATE preload
+            twab_observeIRCLine(line);  
+            
+            if ([line containsString:@"CLEARMSG"]) {
+                os_log(OS_LOG_DEFAULT, "[TWAB-DBG] DETECTED CLEARMSG frame: %{public}@", line);
+                
+                NSString *deletedText = nil;
+                NSRange clearmsgRange = [line rangeOfString:@" CLEARMSG "];
+                if (clearmsgRange.location != NSNotFound) {
+                    NSString *afterClear = [line substringFromIndex:clearmsgRange.location + clearmsgRange.length];
+                    NSRange colonRange = [afterClear rangeOfString:@" :"];
+                    if (colonRange.location != NSNotFound) {
+                        deletedText = [afterClear substringFromIndex:colonRange.location + 2];
+                    }
+                }
+                
+                if (deletedText && deletedText.length > 0) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        UIWindow *keyWindow = nil;
+                        for (UIWindow *win in [UIApplication sharedApplication].windows) {
+                            if (win.isKeyWindow) { keyWindow = win; break; }
+                        }
+                        if (!keyWindow) keyWindow = [UIApplication sharedApplication].windows.firstObject;
+                        
+                        if (keyWindow) {
+                            twab_markMessageDeleted(keyWindow, deletedText);
+                        }
+                    });
+                }
+                
+                changed = YES;
+                continue; 
+            }            
+
             NSString *mod = twab_injectIRCEmotes(line);
             if (mod) { [out addObject:mod]; changed = YES; }
             else     { [out addObject:line]; }
@@ -819,6 +905,161 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return wrapped;
 }
+
+#import <ImageIO/CGImageSource.h>
+#import <ImageIO/CGImageProperties.h>
+#import <MobileCoreServices/MobileCoreServices.h>
+
+static void collectImageViews(UIView *view, NSMutableArray<UIImageView *> *array);
+static UIImage *twab_animatedImageFromData(NSData *data);
+static void findAndSetImage(UIImage *image, UIView *view);
+
+static UIImage *twab_animatedImageFromData(NSData *data) {
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) return [UIImage imageWithData:data];
+    
+    size_t count = CGImageSourceGetCount(source);
+    if (count <= 1) {
+        CFRelease(source);
+        return [UIImage imageWithData:data];
+    }
+    
+    NSMutableArray<UIImage *> *images = [NSMutableArray array];
+    NSTimeInterval totalDuration = 0;
+    
+    for (size_t i = 0; i < count; i++) {
+        CGImageRef cgImage = CGImageSourceCreateImageAtIndex(source, i, NULL);
+        if (cgImage) {
+            UIImage *image = [UIImage imageWithCGImage:cgImage];
+            [images addObject:image];
+            CGImageRelease(cgImage);
+            
+            NSDictionary *properties = (__bridge_transfer NSDictionary *)CGImageSourceCopyPropertiesAtIndex(source, i, NULL);
+            NSDictionary *gifProperties = properties[(NSString *)kCGImagePropertyGIFDictionary];
+            NSNumber *delayTime = gifProperties[(NSString *)kCGImagePropertyGIFDelayTime];
+            if (!delayTime) {
+                delayTime = gifProperties[(NSString *)kCGImagePropertyGIFUnclampedDelayTime];
+            }
+            totalDuration += delayTime ? [delayTime doubleValue] : 0.1;
+        }
+    }
+    CFRelease(source);
+    
+    if (images.count > 0) {
+        return [UIImage animatedImageWithImages:images duration:totalDuration > 0 ? totalDuration : (count * 0.1)];
+    }
+    
+    return [UIImage imageWithData:data];
+}
+
+static void collectImageViews(UIView *view, NSMutableArray<UIImageView *> *array) {
+    for (UIView *subview in view.subviews) {
+        if ([subview isKindOfClass:[UIImageView class]]) {
+            [array addObject:(UIImageView *)subview];
+        }
+        collectImageViews(subview, array);
+    }
+}
+
+static void findAndSetImage(UIImage *image, UIView *view) {
+    NSMutableArray<UIImageView *> *imageViews = [NSMutableArray array];
+    collectImageViews(view, imageViews);
+    
+    UIImageView *targetImageView = nil;
+    CGFloat maxArea = 0;
+    
+    for (UIImageView *imgView in imageViews) {
+        CGFloat area = imgView.bounds.size.width * imgView.bounds.size.height;
+        if (area > maxArea) {
+            maxArea = area;
+            targetImageView = imgView;
+        }
+    }
+    
+    if (!targetImageView && imageViews.count > 0) {
+        targetImageView = imageViews.firstObject;
+    }
+    
+    if (targetImageView) {
+        for (UIImageView *imgView in imageViews) {
+            if (imgView != targetImageView) {
+                imgView.hidden = YES;
+            }
+        }
+        
+        targetImageView.hidden = NO;
+        targetImageView.image = image;
+        targetImageView.tintColor = nil;
+        targetImageView.contentMode = UIViewContentModeScaleAspectFit;
+        
+        if (image.images && image.images.count > 0) {
+            [targetImageView startAnimating];
+        }
+    }
+}
+
+%hook UILabel
+
+- (void)setText:(NSString *)text {
+    if (text) {
+        if ([text containsString:@"Please try again"] || [text containsString:@"try again"]) {
+            text = @"";
+            self.hidden = YES;
+        }
+    }
+
+    if (text && [text containsString:@"Unable to load"]) {
+        [twab_emoteLock lock];
+        NSString *targetID = twab_lastRequestedEmoteID;
+        [twab_emoteLock unlock];
+        
+        if (targetID) {
+            NSDictionary *entry = twab_entryForFakeId(targetID);
+            
+            NSString *providerRaw = entry[@"provider"] ?: @"7tv";
+            NSString *provider = [providerRaw uppercaseString];
+            NSString *realId = entry[@"id"];
+            NSNumber *animBox = entry[@"animated"];
+            BOOL animated = [animBox isKindOfClass:NSNumber.class] && [animBox boolValue];
+            
+            NSURL *emoteURL = twab_computeEmoteCDNURL(providerRaw, realId, animated); 
+            NSString *emoteName = entry[@"word"] ?: @"Emote";
+            
+            text = [NSString stringWithFormat:@"%@ [%@]", emoteName, provider];
+            
+            UIView *parent = self.superview;
+            while (parent && ![parent isKindOfClass:NSClassFromString(@"UIView")]) {
+                parent = parent.superview;
+            }
+            
+            if (parent && emoteURL) {
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    NSData *imgData = [NSData dataWithContentsOfURL:emoteURL];
+                    if (imgData) {
+                        UIImage *emoteImage = twab_animatedImageFromData(imgData);
+                        
+                        if (emoteImage) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                findAndSetImage(emoteImage, parent);
+                            });
+                        }
+                    }
+                });
+            }
+        }
+    }
+    %orig(text);
+}
+%end
+
+%hook UICollectionViewCell
+
+- (void)prepareForReuse {
+    %orig;
+    self.alpha = 1.0;
+}
+%end
+
 
 // NSURLSessionWebSocketTask (public) is sometimes the dispatch target; the
 // concrete impl is __NSURLSessionWebSocketTask (private). Hook both.

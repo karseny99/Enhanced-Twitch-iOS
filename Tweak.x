@@ -473,7 +473,7 @@ static void twab_clearFollowingAds(id self) {
       NSDictionary *infoDict = [[NSBundle mainBundle] infoDictionary];
       NSString *version = infoDict[@"CFBundleShortVersionString"] ?: @"1.0";
       NSString *build = infoDict[@"CFBundleVersion"] ?: @"1";
-      NSString *message = [NSString stringWithFormat:@"Tweak loaded!\nTwitch v%@ (%@)", version, build];
+      NSString *message = [NSString stringWithFormat:@"Tweak loaded!\nTwitch v%@ (%@) ", version, build];
 
       UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"TwitchAdBlock"
                                                                       message:message

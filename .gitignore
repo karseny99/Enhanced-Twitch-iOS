@@ -4,3 +4,4 @@ packages/
 *.dSYM
 Resources
 CHANGELOG.technical.md
+mobile_env
