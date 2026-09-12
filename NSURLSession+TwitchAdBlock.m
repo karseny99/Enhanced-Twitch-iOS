@@ -117,12 +117,10 @@ void twab_checkProxyStatus(NSString *address, void (^completion)(TWABProxyStatus
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         // 10s gives slow cellular paths and far-region proxies a chance to
         // complete the TCP handshake. The UI shows "Checking…" the whole time.
-        NSDate *start = [NSDate date];
+        // NSDate *start = [NSDate date];
         BOOL up = twab_tcpConnectReachable(host, port, 10);
-        NSTimeInterval elapsed = -[start timeIntervalSinceNow];
-        os_log(OS_LOG_DEFAULT,
-            "[TWAB-Proxy] probe %{public}@:%d reachable=%d in %.2fs",
-            host, port, up, elapsed);
+        // NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+        // os_log(OS_LOG_DEFAULT, "[TWAB-Proxy] probe %{public}@:%d reachable=%d in %.2fs", host, port, up, elapsed);
         reply(up ? TWABProxyStatusOnline : TWABProxyStatusOffline);
     });
 }

@@ -58,7 +58,7 @@ static NSSet *twab_fieldAdTypenames(void) {
 static void twab_logStrip(NSString *typename) {
     static int count = 0;
     if (count++ >= 50) return;  // cap so a busy response doesn't flood logs
-    os_log(OS_LOG_DEFAULT, "[TWAB-Strip] removed typename=%{public}@", typename);
+    // os_log(OS_LOG_DEFAULT, "[TWAB-Strip] removed typename=%{public}@", typename);
 }
 
 static void twab_logSuspect(NSString *typename, NSString *opName, BOOL filtered) {
@@ -70,9 +70,7 @@ static void twab_logSuspect(NSString *typename, NSString *opName, BOOL filtered)
         if ([seen containsObject:key]) return;
         [seen addObject:key];
     }
-    os_log(OS_LOG_DEFAULT,
-        "[TWAB-Ad] suspect typename=%{public}@ op=%{public}@ filtered=%d",
-        typename, opName ?: @"?", filtered);
+    // os_log(OS_LOG_DEFAULT, "[TWAB-Ad] suspect typename=%{public}@ op=%{public}@ filtered=%d", typename, opName ?: @"?", filtered);
 }
 
 // Returns YES if the typename is a candidate for ad-surface diagnostic
@@ -174,8 +172,7 @@ static void twab_neutralizeWatchLimits(id obj, BOOL *dirty) {
                 if (![val isEqual:capped]) {
                     d[key] = capped;
                     *dirty = YES;
-                    os_log(OS_LOG_DEFAULT,
-                        "[TWAB-Watch] neutralized maxStreamWatchSeconds (was %{public}@)", val);
+                    // os_log(OS_LOG_DEFAULT, "[TWAB-Watch] neutralized maxStreamWatchSeconds (was %{public}@)", val);
                 }
                 continue;
             }

@@ -270,46 +270,16 @@ BOOL twab_isExternalPlayback(void) {
 
 %hook AVPlayer
 - (instancetype)init {
-  self = %orig;
-  if (self) {
+  if ((self = %orig)) {
     [self addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:NULL];
-    
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-      dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindow *window = nil;
-        for (UIWindowScene *scene in [UIApplication sharedApplication].connectedScenes) {
-          if (scene.activationState == UISceneActivationStateForegroundActive) {
-            for (UIWindow *win in scene.windows) {
-              if (win.isKeyWindow) {
-                window = win;
-                break;
-              }
-            }
-          }
-        }
-        if (!window) {
-          window = [UIApplication sharedApplication].windows.firstObject;
-        }
-        UIViewController *rootVC = window.rootViewController;
-        while (rootVC.presentedViewController) {
-          rootVC = rootVC.presentedViewController;
-        }
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"TwitchAdBlock"
-                                                                        message:@"Tweak is working!"
-                                                                 preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"ОК" style:UIAlertActionStyleDefault handler:nil]];
-        [rootVC presentViewController:alert animated:YES completion:nil];
-      });
-    });
   }
   return self;
 }
 %new
 - (void)observeValueForKeyPath:(NSString *)keyPath
-                       ofObject:(id)object
-                         change:(NSDictionary<NSKeyValueChangeKey, id> *)change
-                        context:(void *)context {
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
   if ([keyPath isEqualToString:@"status"] &&
       [change[NSKeyValueChangeNewKey] integerValue] == AVPlayerStatusReadyToPlay)
     [self play];
@@ -448,40 +418,17 @@ static void twab_clearFollowingAds(id self) {
 // Browse sub (BrowseViewController): TWLaunchSubTab >= 0 AND parent tab
 //   == 1 → call selectViewControllerAtIndex:.
 %hook _TtC6Twitch16TabBarController
-- (void)viewDidLoad {
-  %orig;
-  static dispatch_once_t onceToken;
-  dispatch_once(&onceToken, ^{
-    dispatch_async(dispatch_get_main_queue(), ^{
-      UIWindow *window = nil;
-      for (UIWindowScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if (scene.activationState == UISceneActivationStateForegroundActive) {
-          for (UIWindow *win in scene.windows) {
-            if (win.isKeyWindow) {
-              window = win;
-              break;
-            }
-          }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (![tweakDefaults objectForKey:TWABKeyLaunchTab]) return;
+        NSInteger idx = [tweakDefaults integerForKey:TWABKeyLaunchTab];
+        UITabBarController *tbc = (UITabBarController *)self;
+        if (idx >= 0 && idx < (NSInteger)tbc.viewControllers.count) {
+            tbc.selectedIndex = (NSUInteger)idx;
         }
-      }
-      if (!window) window = [UIApplication sharedApplication].windows.firstObject;
-      UIViewController *rootVC = window.rootViewController;
-      while (rootVC.presentedViewController) {
-        rootVC = rootVC.presentedViewController;
-      }
-
-      NSDictionary *infoDict = [[NSBundle mainBundle] infoDictionary];
-      NSString *version = infoDict[@"CFBundleShortVersionString"] ?: @"1.0";
-      NSString *build = infoDict[@"CFBundleVersion"] ?: @"1";
-      NSString *message = [NSString stringWithFormat:@"Tweak loaded!\nTwitch v%@ (%@) ", version, build];
-
-      UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"TwitchAdBlock"
-                                                                      message:message
-                                                               preferredStyle:UIAlertControllerStyleAlert];
-      [alert addAction:[UIAlertAction actionWithTitle:@"ОК" style:UIAlertActionStyleDefault handler:nil]];
-      [rootVC presentViewController:alert animated:YES completion:nil];
     });
-  });
 }
 %end
 

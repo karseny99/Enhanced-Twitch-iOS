@@ -77,7 +77,6 @@ static dispatch_queue_t twab_emoteQueue(void) {
 }
 
 static void twab_evictOldestRoomsLocked(void) {
-    // Очистка по лимиту комнат теперь выполняется автоматически в twab_registerEmote
 }
 
 static NSMutableDictionary *twab_byWord(void) {
@@ -94,7 +93,6 @@ static NSMutableDictionary *twab_roomFakeIds(void) {
     return m;
 }
 
-// Хранилище: roomId -> { word -> entry }
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *twab_roomEmotesStorage(void) {
     static NSMutableDictionary *storage = nil;
     static dispatch_once_t once;
@@ -104,7 +102,6 @@ static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDiction
     return storage;
 }
 
-// Обратная карта для подмены URL при запросе к CDN: fakeId -> entry
 static NSMutableDictionary<NSString *, NSDictionary *> *twab_byFakeId(void) {
     static NSMutableDictionary *m;
     static dispatch_once_t once;
@@ -112,7 +109,6 @@ static NSMutableDictionary<NSString *, NSDictionary *> *twab_byFakeId(void) {
     return m;
 }
 
-// Очередь комнат для лимита (FIFO)
 static NSMutableArray<NSString *> *twab_lruRooms(void) {
     static NSMutableArray *a;
     static dispatch_once_t once;
@@ -149,32 +145,27 @@ static void twab_registerEmote(NSString *word, NSString *provider,
     dispatch_barrier_async(twab_emoteQueue(), ^{
         NSMutableDictionary *storage = twab_roomEmotesStorage();
         
-        // Получаем или создаем хранилище слов для конкретной комнаты
         NSMutableDictionary *roomWords = storage[roomKey];
         if (!roomWords) {
             roomWords = [NSMutableDictionary dictionary];
             storage[roomKey] = roomWords;
             
-            // Если это не глобальная комната, управляем лимитом LRU
             if (![roomKey isEqualToString:TWAB_GLOBAL_ROOM]) {
                 NSMutableArray *lru = twab_lruRooms();
                 [lru removeObject:roomKey];
                 [lru addObject:roomKey];
                 
-                // Вытесняем самую старую комнату, если превысили лимит
                 while (lru.count > kMaxCachedRooms) {
                     NSString *evicted = lru.firstObject;
                     [lru removeObjectAtIndex:0];
                     [storage removeObjectForKey:evicted];
                     [twab_loadedRooms() removeObject:evicted];
                     
-                    os_log(OS_LOG_DEFAULT,
-                           "[TWAB-Emote] evicted room=%{public}@", evicted);
+                    // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] evicted room=%{public}@", evicted);
                 }
             }
         }
         
-        // Если смайл для этой комнаты уже есть — не перезаписываем
         if (roomWords[word]) return;
         
         NSString *fakeId = [NSString stringWithFormat:@"%llu", twab_nextSyntheticId()];
@@ -192,7 +183,6 @@ static void twab_registerEmote(NSString *word, NSString *provider,
     });
 }
 
-// Поиск смайла: сначала проверяем чат текущей комнаты, если нет — смотрим глобальные
 static NSString *twab_fakeIdForWord(NSString *word, NSString *roomId) {
     if (!word) return nil;
     
@@ -200,7 +190,6 @@ static NSString *twab_fakeIdForWord(NSString *word, NSString *roomId) {
     dispatch_sync(twab_emoteQueue(), ^{
         NSMutableDictionary *storage = twab_roomEmotesStorage();
         
-        // 1. Ищем в комнате пользователя
         if (roomId) {
             NSDictionary *roomWords = storage[roomId];
             if (roomWords && roomWords[word]) {
@@ -209,7 +198,6 @@ static NSString *twab_fakeIdForWord(NSString *word, NSString *roomId) {
             }
         }
         
-        // 2. Если не нашли, ищем в глобальных смайлах
         NSDictionary *globalWords = storage[TWAB_GLOBAL_ROOM];
         if (globalWords && globalWords[word]) {
             fakeId = globalWords[word][@"fake"];
@@ -268,7 +256,7 @@ static void twab_load7TVSet(NSString *url, NSString *room) {
                 n++;
             }
         }
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] 7TV +%lu %{public}@", (unsigned long)n, url);
+        // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] 7TV +%lu %{public}@", (unsigned long)n, url);
     }] resume];
 }
 
@@ -304,7 +292,7 @@ static void twab_load7TVSet(NSString *url, NSString *room) {
 //                 }
 //             }
 //         }
-//         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV channel +%lu room=%{public}@",
+//         // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV channel +%lu room=%{public}@",
 //                (unsigned long)n, roomId);
 //     }] resume];
 // }
@@ -334,7 +322,7 @@ static void twab_load7TVSet(NSString *url, NSString *room) {
 //                 n++;
 //             }
 //         }
-//         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV global +%lu", (unsigned long)n);
+//         // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV global +%lu", (unsigned long)n);
 //     }] resume];
 // }
 
@@ -372,7 +360,7 @@ static void twab_load7TVSet(NSString *url, NSString *room) {
 //                 }
 //             }
 //         }
-//         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] FFZ +%lu %{public}@", (unsigned long)n, url);
+//         // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] FFZ +%lu %{public}@", (unsigned long)n, url);
 //     }] resume];
 // }
 
@@ -398,7 +386,7 @@ static void twab_loadChannelEmotes(NSString *roomId) {
         }
         [twab_loadedRooms() addObject:room];
         [lru addObject:room];
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] loading channel room=%{public}@", room);
+        // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] loading channel room=%{public}@", room);
         twab_load7TVSet([NSString stringWithFormat:@"https://7tv.io/v3/users/twitch/%@", room], room);
         // twab_loadBTTVChannel(room);
         // twab_loadFFZSet([NSString stringWithFormat:@"https://api.frankerfacez.com/v1/room/id/%@", room], room);
@@ -419,7 +407,7 @@ void twab_reloadEmotes(void) {
         [twab_loadedRooms() removeAllObjects];
         [twab_lruRooms() removeAllObjects];
         [twab_roomFakeIds() removeAllObjects];
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] registry cleared by user reload");
+        // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] registry cleared by user reload");
     });
     // Re-fetch globals off the barrier — twab_loadGlobalEmotes only kicks off
     // async URL tasks, and each registration takes its own barrier.
@@ -451,12 +439,25 @@ void twab_reloadEmotes(void) {
 // FFZ: animated emotes live at /animated/<scale>.gif; static at /<scale>
 // (no extension). The flag drives the path.
 static NSURL *twab_computeEmoteCDNURL(NSString *provider, NSString *realId, BOOL animated) {
+    NSString *baseCDN = nil;
     if ([provider isEqualToString:@"7tv"]) {
         NSString *ext = animated ? @"gif" : @"png";
-        return [NSURL URLWithString:[NSString stringWithFormat:
-            @"https://cdn.7tv.app/emote/%@/2x.%@", realId, ext]];
+        baseCDN = [NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/1x.%@", realId, ext];
     }
-    return nil;
+    
+    if (!baseCDN) return nil;
+
+    BOOL isProxyActive = [tweakDefaults boolForKey:TWABKeyEmotesProxyEnabled];
+    if (isProxyActive) {
+        NSString *proxyUrl = [tweakDefaults stringForKey:TWABKeyEmotesProxyUrl];
+        if (proxyUrl.length == 0) {
+            proxyUrl = TWAB_DEFAULT_EMOTE_PROXY;
+        }
+        NSString *finalString = [proxyUrl hasSuffix:@"/"] ? [NSString stringWithFormat:@"%@%@", proxyUrl, baseCDN] : [NSString stringWithFormat:@"%@/%@", proxyUrl, baseCDN];
+        return [NSURL URLWithString:finalString];
+    }
+
+    return [NSURL URLWithString:baseCDN];
 }
 
 static NSURL *twab_rewriteEmoteURL(NSURL *url) {
@@ -472,13 +473,11 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     NSNumber *animBox = entry[@"animated"];
     BOOL animated = [animBox isKindOfClass:NSNumber.class] && [animBox boolValue];
 
+    NSURL *computed_url = twab_computeEmoteCDNURL(provider, realId, animated);
     NSString *name = entry[@"word"];
+    os_log(OS_LOG_DEFAULT, "[TWAB-EmoteRewrite] provider=%{public}@ realID=%{public}@ animated=%{public}s name=%{public}@ url=%{public}@", provider, realId, animated ? "YES" : "NO", name, computed_url);
 
-    os_log(OS_LOG_DEFAULT, 
-        "[TWAB-EMOTE-REWRITE]  provider=%{public}@ realID=%{public}@ animated=%{public}s name=%{public}@",
-        provider, realId, animated ? "YES" : "NO", name);
-
-    return twab_computeEmoteCDNURL(provider, realId, animated);
+    return computed_url;
 }
 
 // The leaf NSURLSession implementation in iOS is __NSURLSessionLocal,
@@ -516,9 +515,7 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     NSString *_host = request.URL.host;
     if (_host && (twab_isPlaylistHost(_host) ||
                   [_host hasSuffix:@"ttvnw.net"])) {
-        os_log(OS_LOG_DEFAULT,
-            "[TWAB-URL] __NSURLSessionLocal host=%{public}@ path=%{public}@",
-            _host, request.URL.path ?: @"?");
+        // os_log(OS_LOG_DEFAULT, "[TWAB-URL] __NSURLSessionLocal host=%{public}@ path=%{public}@", _host, request.URL.path ?: @"?");
     }
 
     // Emote URL capture — log every distinct emoticons/v2/ URL the chat
@@ -536,7 +533,7 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
         @synchronized (seenEmoteURLs) {
             if (urlString && ![seenEmoteURLs containsObject:urlString]) {
                 [seenEmoteURLs addObject:urlString];
-                os_log(OS_LOG_DEFAULT, "[TWAB-EmoteURL] %{public}@", urlString);
+                // os_log(OS_LOG_DEFAULT, "[TWAB-EmoteURL] %{public}@", urlString);
             }
         }
     }
@@ -562,7 +559,7 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
                         twab_lastRequestedEmoteID = [emoteID copy];
                         [twab_emoteLock unlock];                        
 
-                        os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Intercepted EmoteCard request for ID: %{public}@", emoteID);
+                        // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Intercepted EmoteCard request for ID: %{public}@", emoteID);
                     }
                 }
             }
@@ -607,15 +604,11 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     if (twab_isMasterPlaylistHost(request.URL.host)) {
         BOOL proxyEnabled = [tweakDefaults boolForKey:TWABKeyAdBlockProxyEnabled];
         NSArray<NSString *> *proxyAddrs = twab_effectiveProxyAddresses();
-        os_log(OS_LOG_DEFAULT,
-            "[TWAB-URL] master playlist seen host=%{public}@ adBlock=%d proxyEnabled=%d proxies=%lu",
-            request.URL.host, adBlockOn, proxyEnabled, (unsigned long)proxyAddrs.count);
+        // os_log(OS_LOG_DEFAULT, "[TWAB-URL] master playlist seen host=%{public}@ adBlock=%d proxyEnabled=%d proxies=%lu", request.URL.host, adBlockOn, proxyEnabled, (unsigned long)proxyAddrs.count);
 
         if (adBlockOn && proxyEnabled && proxyAddrs.count && !twab_isExternalPlayback()) {
             if (twab_userIsAdExempt(request.URL.query)) {
-                os_log(OS_LOG_DEFAULT,
-                    "[TWAB-URL] subscriber/turbo detected — skipping proxy host=%{public}@",
-                    request.URL.host);
+                // os_log(OS_LOG_DEFAULT, "[TWAB-URL] subscriber/turbo detected — skipping proxy host=%{public}@", request.URL.host);
             } else {
                 BOOL rewrote = NO;
                 for (NSString *proxyAddr in proxyAddrs) {
@@ -623,9 +616,7 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
                     if (!proxyURL) continue;
                     NSURL *rewritten = [request.URL twab_URLWithProxyURL:proxyURL];
                     if (![rewritten isEqual:request.URL]) {
-                        os_log(OS_LOG_DEFAULT,
-                            "[TWAB-URL] V2-rewrote master playlist via %{public}@:%{public}@",
-                            proxyURL.host, proxyURL.port ?: @0);
+                        // os_log(OS_LOG_DEFAULT, "[TWAB-URL] V2-rewrote master playlist via %{public}@:%{public}@", proxyURL.host, proxyURL.port ?: @0);
                         if (![request isKindOfClass:NSMutableURLRequest.class]) request = request.mutableCopy;
                         ((NSMutableURLRequest *)request).URL = rewritten;
                         // Inject Basic auth header — NSURLSession ignores
@@ -656,16 +647,12 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
                                 static char proxySessionKey;
                                 objc_setAssociatedObject(task, &proxySessionKey, proxySession,
                                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                                os_log(OS_LOG_DEFAULT,
-                                    "[TWAB-URL] routed master playlist via HTTP CONNECT proxy host=%{public}@",
-                                    request.URL.host);
+                                // os_log(OS_LOG_DEFAULT, "[TWAB-URL] routed master playlist via HTTP CONNECT proxy host=%{public}@", request.URL.host);
                                 return task;
                             }
                         }
                     }
-                    os_log(OS_LOG_DEFAULT,
-                        "[TWAB-URL] master playlist NOT rewritten/routed host=%{public}@",
-                        request.URL.host);
+                    // os_log(OS_LOG_DEFAULT, "[TWAB-URL] master playlist NOT rewritten/routed host=%{public}@", request.URL.host);
                 }
             }
         }
@@ -767,7 +754,10 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
 
     NSRange tagsEnd = [line rangeOfString:@" :"];
     if (tagsEnd.location == NSNotFound) return nil;
-    NSString *tagsPart = [line substringToIndex:tagsEnd.location];
+    NSMutableString *tagsPart = [[line substringToIndex:tagsEnd.location] mutableCopy];
+
+    NSRegularExpression *flagsRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:^|;)flags=[^;]*;?" options:0 error:nil];
+    [flagsRegex replaceMatchesInString:tagsPart options:0 range:NSMakeRange(0, tagsPart.length) withTemplate:@""];
 
     NSString *roomId = twab_extractTag(tagsPart, @"room-id");
     if (roomId.length) twab_loadChannelEmotes(roomId);
@@ -775,19 +765,23 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *emotesMap = [NSMutableDictionary dictionary];
     
     NSUInteger utf16Len = text.length;
+    unichar buffer[utf16Len];
+    [text getCharacters:buffer range:NSMakeRange(0, utf16Len)];
+
+    BOOL textModified = NO;
     NSUInteger codePointIndex = 0;
     NSUInteger wordStartCodePoint = 0;
     NSUInteger wordStartUTF16 = 0;
 
     for (NSUInteger i = 0; i <= utf16Len; ) {
         BOOL isEnd = (i == utf16Len);
-        unichar c = isEnd ? ' ' : [text characterAtIndex:i];
+        unichar c = isEnd ? ' ' : buffer[i];
         BOOL isSpace = (c == ' ');
 
         if (isSpace || isEnd) {
             NSUInteger wordUTF16Len = i - wordStartUTF16;
             if (wordUTF16Len > 0) {
-                NSString *word = [text substringWithRange:NSMakeRange(wordStartUTF16, wordUTF16Len)];
+                NSString *word = [[NSString alloc] initWithCharacters:&buffer[wordStartUTF16] length:wordUTF16Len];
                 
                 NSString *fakeId = twab_fakeIdForWord(word, roomId); 
                 
@@ -799,6 +793,9 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
                         emotesMap[fakeId] = [NSMutableArray array];
                     }
                     [emotesMap[fakeId] addObject:rangeStr];
+
+                    textModified = YES;
+                    // os_log(OS_LOG_DEFAULT, "[TWAB-EmoteFound] fakeId=%{public}@ word=%{public}@", fakeId, word);
                 }
             }
             wordStartUTF16 = i + 1;
@@ -817,6 +814,8 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
         return [linePrefix stringByAppendingString:text];
     }
 
+    NSString *finalText = textModified ? [NSString stringWithCharacters:buffer length:utf16Len] : text;
+
     NSMutableArray<NSString *> *newEntries = [NSMutableArray array];
     for (NSString *fakeId in emotesMap) {
         NSString *ranges = [emotesMap[fakeId] componentsJoinedByString:@","];
@@ -828,24 +827,30 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSString *newTags;
     NSRange emotesTag = [tagsPart rangeOfString:@"emotes="];
     if (emotesTag.location == NSNotFound) {
-        newTags = [tagsPart stringByAppendingFormat:@";emotes=%@", combined];
+        if (tagsPart.length > 0 && ![tagsPart hasSuffix:@";"]) {
+            [tagsPart appendString:@";"];
+        }
+        newTags = [tagsPart stringByAppendingFormat:@"emotes=%@", combined];
     } else {
         NSUInteger valStart = emotesTag.location + emotesTag.length;
         NSRange semicolon = [tagsPart rangeOfString:@";"
-                                            options:0
-                                              range:NSMakeRange(valStart, tagsPart.length - valStart)];
+                                             options:0
+                                               range:NSMakeRange(valStart, tagsPart.length - valStart)];
         NSUInteger valEnd = (semicolon.location == NSNotFound) ? tagsPart.length : semicolon.location;
         NSString *existing = [tagsPart substringWithRange:NSMakeRange(valStart, valEnd - valStart)];
         NSString *newVal = existing.length ? [existing stringByAppendingFormat:@"/%@", combined] : combined;
         newTags = [NSString stringWithFormat:@"%@emotes=%@%@",
-                   [tagsPart substringToIndex:emotesTag.location],
-                   newVal,
-                   [tagsPart substringFromIndex:valEnd]];
+                    [tagsPart substringToIndex:emotesTag.location],
+                    newVal,
+                    [tagsPart substringFromIndex:valEnd]];
     }
 
     NSString *lineMiddle = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
-    return [newTags stringByAppendingFormat:@"%@%@", lineMiddle, text];
+    NSString *finalReconstructedLine = [newTags stringByAppendingFormat:@"%@%@", lineMiddle, finalText];
+    // os_log(OS_LOG_DEFAULT, "[TWAB-EmoteFinalIRC] %{public}@", finalReconstructedLine);
+    return finalReconstructedLine;
 }
+
 // Wrap the completion handler to rewrite each received text frame.
 //
 // The same WebSocket task can have its `receiveMessageWithCompletionHandler:`
@@ -858,7 +863,7 @@ static void twab_markMessageDeleted(UIView *view, NSString *targetText) {
         NSString *accLabel = subview.accessibilityLabel;
         if (accLabel && accLabel.length > 0) {
             if ([accLabel containsString:targetText]) {
-                os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Found target message in UI: %{public}@", targetText);
+                // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Found target message in UI: %{public}@", targetText);
                 
                 UIView *targetView = subview;
                 while (targetView.superview) {
@@ -908,7 +913,7 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
             twab_observeIRCLine(line);  
             
             if ([line containsString:@"CLEARMSG"]) {
-                os_log(OS_LOG_DEFAULT, "[TWAB-DBG] DETECTED CLEARMSG frame: %{public}@", line);
+                // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] DETECTED CLEARMSG frame: %{public}@", line);
                 
                 NSString *deletedText = nil;
                 NSRange clearmsgRange = [line rangeOfString:@" CLEARMSG "];

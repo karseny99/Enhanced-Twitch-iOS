@@ -87,6 +87,8 @@ extern NSArray<NSDictionary *> *twab_classDiagnostics(void);
 @property (nonatomic, assign) BOOL proxyEnabled;
 @property (nonatomic, assign) BOOL customProxyEnabled;
 @property (nonatomic, assign) BOOL emotesEnabled;
+@property (nonatomic, assign) BOOL emotesProxyEnabled;
+@property (nonatomic, strong) NSString *emotesProxyUrl;
 @property (nonatomic, assign) TWABProxyStatus proxyStatus;
 // Ordered list of custom proxies, mirroring TWABKeyAdBlockProxy (stored
 // as a newline-joined string). Each entry is one proxy address; the
@@ -111,11 +113,15 @@ extern NSArray<NSDictionary *> *twab_classDiagnostics(void);
 
 - (instancetype)initWithStyle:(UITableViewStyle)style {
     if ((self = [super initWithStyle:style])) {
-        _adblockEnabled     = [tweakDefaults boolForKey:TWABKeyAdBlockEnabled];
-        _proxyEnabled       = [tweakDefaults boolForKey:TWABKeyAdBlockProxyEnabled];
-        _customProxyEnabled = [tweakDefaults boolForKey:TWABKeyAdBlockCustomProxyEnabled];
-        _emotesEnabled      = [tweakDefaults boolForKey:TWABKeyEmotesEnabled];
-        _proxyStatus        = TWABProxyStatusUnknown;
+        _adblockEnabled      = [tweakDefaults boolForKey:TWABKeyAdBlockEnabled];
+        _proxyEnabled        = [tweakDefaults boolForKey:TWABKeyAdBlockProxyEnabled];
+        _customProxyEnabled  = [tweakDefaults boolForKey:TWABKeyAdBlockCustomProxyEnabled];
+        
+        _emotesEnabled       = [tweakDefaults objectForKey:TWABKeyEmotesEnabled] ? [tweakDefaults boolForKey:TWABKeyEmotesEnabled] : YES;
+        _emotesProxyEnabled  = [tweakDefaults objectForKey:TWABKeyEmotesProxyEnabled] ? [tweakDefaults boolForKey:TWABKeyEmotesProxyEnabled] : YES;
+        _emotesProxyUrl      = [tweakDefaults stringForKey:TWABKeyEmotesProxyUrl] ?: TWAB_DEFAULT_EMOTE_PROXY;
+
+        _proxyStatus         = TWABProxyStatusUnknown;
         [self loadProxiesFromDefaults];
     }
     return self;
@@ -211,10 +217,13 @@ static const TWABLaunchOpt kLaunchOpts[] = {
         case 1:
             if (!self.adblockEnabled) return 0;
             if (!self.proxyEnabled) return 1;
-            // proxy switch + custom switch + (custom-only: N proxy rows
-            // + "Add proxy" row) + status
             return self.customProxyEnabled ? (3 + (NSInteger)self.proxies.count + 1) : 3;
-        case 2: return 2;  // emotes toggle + reload-emotes action
+        case 2: {
+            if (!_emotesEnabled) return 1;
+            NSInteger count = 3; 
+            if (_emotesProxyEnabled) count += 1;
+            return count;
+        }
         case 3: return 3;  // launch dropdown + hide-stories toggle + watch-limit toggle
         case 4: return 3;  // Tools: export, import, diagnostics
         case 5: return 0;  // version footer only
@@ -306,18 +315,47 @@ static const TWABLaunchOpt kLaunchOpts[] = {
             if (row == [self addProxyRowIndex]) return [self addProxyCell];
             return [self proxyStatusCell];
         }
-        case 2:
-            if (indexPath.row == 0)
+        case 2: {
+            NSInteger row = indexPath.row;
+            if (row == 0)
                 return [self switchCellWithTitle:LOC(@"settings.emotes.title", @"3rd-Party Emotes")
                                         subtitle:LOC(@"settings.emotes.desc",
                                                      @"Show 7TV, BetterTTV & FrankerFaceZ emotes in chat.")
                                              on:_emotesEnabled
                                          action:@selector(emotesSwitchChanged:)
                                      identifier:@"EmotesSwitch"];
-            return [self actionCellWithTitle:LOC(@"settings.emotes.reload", @"Reload Emotes")
-                                    subtitle:LOC(@"settings.emotes.reload.desc",
-                                                 @"Clear the cache and re-fetch all emote sets.")
-                                 destructive:NO disclosure:NO identifier:@"ReloadEmotesCell"];
+            
+            if (!_emotesEnabled) return [UITableViewCell new];
+
+            if (row == 1)
+                return [self switchCellWithTitle:LOC(@"settings.emotes.proxy.title", @"Emotes via Proxy")
+                                        subtitle:LOC(@"settings.emotes.proxy.desc",
+                                                     @"Route custom emote requests through a dedicated proxy server.")
+                                             on:_emotesProxyEnabled
+                                         action:@selector(emotesProxySwitchChanged:)
+                                     identifier:@"EmotesProxySwitch"];
+
+            if (_emotesProxyEnabled) {
+                if (row == 2)
+                    return [self actionCellWithTitle:LOC(@"settings.emotes.proxy.url.title", @"Proxy URL")
+                                           subtitle:_emotesProxyUrl ?: TWAB_DEFAULT_EMOTE_PROXY
+                                         destructive:NO
+                                          disclosure:YES
+                                          identifier:@"EmotesProxyUrlCell"];
+                if (row == 3)
+                    return [self actionCellWithTitle:LOC(@"settings.emotes.reload", @"Reload Emotes")
+                                           subtitle:LOC(@"settings.emotes.reload.desc",
+                                                        @"Clear the cache and re-fetch all emote sets.")
+                                         destructive:NO disclosure:NO identifier:@"ReloadEmotesCell"];
+            } else {
+                if (row == 2)
+                    return [self actionCellWithTitle:LOC(@"settings.emotes.reload", @"Reload Emotes")
+                                           subtitle:LOC(@"settings.emotes.reload.desc",
+                                                        @"Clear the cache and re-fetch all emote sets.")
+                                         destructive:NO disclosure:NO identifier:@"ReloadEmotesCell"];
+            }
+            return [UITableViewCell new];
+        }
         case 3:
             if (indexPath.row == 0) return [self launchScreenDropdownCell];
             if (indexPath.row == 1)
@@ -401,13 +439,49 @@ static const TWABLaunchOpt kLaunchOpts[] = {
         [self.proxies addObject:@""];
         [self saveProxiesToDefaults];
         [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1]
-                      withRowAnimation:UITableViewRowAnimationAutomatic];
+                    withRowAnimation:UITableViewRowAnimationAutomatic];
         return;
     }
-    if (indexPath.section == 2 && indexPath.row == 1) {
-        [self reloadEmotesTapped:[tableView cellForRowAtIndexPath:indexPath]];
+    
+    if (indexPath.section == 2) {
+        NSInteger row = indexPath.row;
+        if (_emotesEnabled) {
+            if (_emotesProxyEnabled) {
+                if (row == 2) {
+                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LOC(@"settings.emotes.proxy.url.title", @"Proxy URL")
+                                                                                    message:LOC(@"settings.emotes.proxy.url.message", @"Enter custom CDN proxy URL:")
+                                                                            preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+                        textField.text = self->_emotesProxyUrl ?: TWAB_DEFAULT_EMOTE_PROXY;
+                        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+                    }];
+                    [alert addAction:[UIAlertAction actionWithTitle:LOC(@"common.cancel", @"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+                    [alert addAction:[UIAlertAction actionWithTitle:LOC(@"common.save", @"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                        NSString *newUrl = alert.textFields.firstObject.text;
+                        if (!newUrl.length) {
+                            newUrl = TWAB_DEFAULT_EMOTE_PROXY;
+                        }
+                        self->_emotesProxyUrl = newUrl;
+                        [tweakDefaults setObject:newUrl forKey:TWABKeyEmotesProxyUrl];
+                        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+                    }]];
+                    [self presentViewController:alert animated:YES completion:nil];
+                    return;
+                }
+                if (row == 3) {
+                    [self reloadEmotesTapped:[tableView cellForRowAtIndexPath:indexPath]];
+                    return;
+                }
+            } else {
+                if (row == 2) {
+                    [self reloadEmotesTapped:[tableView cellForRowAtIndexPath:indexPath]];
+                    return;
+                }
+            }
+        }
         return;
     }
+    
     if (indexPath.section == 3 && indexPath.row == 0) {
         [self presentLaunchScreenPicker:[tableView cellForRowAtIndexPath:indexPath]];
         return;
@@ -981,11 +1055,13 @@ static NSArray<NSString *> *twab_exportKeys(void) {
         [tweakDefaults setObject:((NSDictionary *)values)[key] forKey:key];
         n++;
     }
-    // Re-sync cached state + proxy list so the UI reflects the import now.
     _adblockEnabled     = [tweakDefaults boolForKey:TWABKeyAdBlockEnabled];
     _proxyEnabled       = [tweakDefaults boolForKey:TWABKeyAdBlockProxyEnabled];
     _customProxyEnabled = [tweakDefaults boolForKey:TWABKeyAdBlockCustomProxyEnabled];
     _emotesEnabled      = [tweakDefaults boolForKey:TWABKeyEmotesEnabled];
+    _emotesProxyEnabled = [tweakDefaults boolForKey:TWABKeyEmotesProxyEnabled];
+    _emotesProxyUrl     = [tweakDefaults stringForKey:TWABKeyEmotesProxyUrl] ?: TWAB_DEFAULT_EMOTE_PROXY;
+    
     [self loadProxiesFromDefaults];
     [self.tableView reloadData];
     if (self.proxyEnabled) [self refreshProxyStatus];

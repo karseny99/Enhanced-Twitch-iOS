@@ -28,12 +28,10 @@ NSString *twab_basicAuthHeader(NSURL *url) {
   // Keep log args short — usher URLs carry massive query strings that
   // overflow os_log's message buffer and cause adjacent log lines to be
   // dropped (we lost ping diagnostics this way in earlier builds).
-  os_log(OS_LOG_DEFAULT, "[TWAB-Proxy] enter host=%{public}@ proxyHost=%{public}@:%{public}@",
-         self.host ?: @"?", proxyURL.host ?: @"?", proxyURL.port ?: @0);
+  // os_log(OS_LOG_DEFAULT, "[TWAB-Proxy] enter host=%{public}@ proxyHost=%{public}@:%{public}@", self.host ?: @"?", proxyURL.host ?: @"?", proxyURL.port ?: @0);
   NSArray *comps = self.path.pathComponents;
   if (!comps.count || comps.count < 2) {
-    os_log(OS_LOG_DEFAULT, "[TWAB-Proxy] early-return: path<2 components path=%{public}@",
-           self.path ?: @"(nil)");
+    // os_log(OS_LOG_DEFAULT, "[TWAB-Proxy] early-return: path<2 components path=%{public}@", self.path ?: @"(nil)");
     return self;
   }
   BOOL isVOD = [comps[1] isEqualToString:@"vod"];
@@ -69,7 +67,7 @@ NSString *twab_basicAuthHeader(NSURL *url) {
     pingReq.timeoutInterval = 3.0;
     NSString *auth = twab_basicAuthHeader(proxyURL);
     if (auth) [pingReq setValue:auth forHTTPHeaderField:@"Authorization"];
-    NSDate *start = [NSDate date];
+    // NSDate *start = [NSDate date];
     [[NSURLSession.sharedSession
         dataTaskWithRequest:pingReq
           completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -82,11 +80,9 @@ NSString *twab_basicAuthHeader(NSURL *url) {
     // request gets logged with its error description instead of the
     // semaphore expiring first.
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3500 * NSEC_PER_MSEC));
-    NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+    // NSTimeInterval elapsed = -[start timeIntervalSinceNow];
     isLuminousV1 = (statusCode == 200);
-    os_log(OS_LOG_DEFAULT,
-        "[TWAB-Proxy] ping %{public}@ status=%ld err=%{public}@ luminous=%d in %.2fs",
-        cacheKey, (long)statusCode, errDesc ?: @"(none)", isLuminousV1, elapsed);
+    // os_log(OS_LOG_DEFAULT, "[TWAB-Proxy] ping %{public}@ status=%ld err=%{public}@ luminous=%d in %.2fs", cacheKey, (long)statusCode, errDesc ?: @"(none)", isLuminousV1, elapsed);
 
     dispatch_semaphore_wait(twab_pingLock, DISPATCH_TIME_FOREVER);
     twab_pingCache[cacheKey] = @(isLuminousV1);
@@ -109,7 +105,7 @@ NSString *twab_basicAuthHeader(NSURL *url) {
       NSURLComponents *qcomps = [NSURLComponents new];
       qcomps.percentEncodedQuery = queryString;
       NSMutableArray *items = qcomps.queryItems.mutableCopy ?: [NSMutableArray array];
-      NSUInteger before = items.count;
+      // NSUInteger before = items.count;
       [items filterUsingPredicate:[NSPredicate predicateWithBlock:
           ^BOOL(NSURLQueryItem *item, NSDictionary *bindings) {
         return ![item.name isEqualToString:@"token"] &&
@@ -117,9 +113,7 @@ NSString *twab_basicAuthHeader(NSURL *url) {
       }]];
       qcomps.queryItems = items.count ? items : nil;
       queryString = qcomps.percentEncodedQuery ?: @"";
-      os_log(OS_LOG_DEFAULT,
-          "[TWAB-Proxy] stripped %lu auth param(s) from playlist query",
-          (unsigned long)(before - items.count));
+      // os_log(OS_LOG_DEFAULT, "[TWAB-Proxy] stripped %lu auth param(s) from playlist query", (unsigned long)(before - items.count));
     }
 
     NSString *fragment = queryString.length
