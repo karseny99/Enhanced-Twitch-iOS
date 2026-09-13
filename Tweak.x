@@ -269,21 +269,31 @@ BOOL twab_isExternalPlayback(void) {
 %end
 
 %hook AVPlayer
+
 - (instancetype)init {
-  if ((self = %orig)) {
-    [self addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:NULL];
-  }
-  return self;
+    self = %orig;
+
+    if (self) {
+        [self addObserver:self
+               forKeyPath:@"status"
+                  options:NSKeyValueObservingOptionNew
+                  context:NULL];
+    }
+
+    return self;
 }
+
 %new
 - (void)observeValueForKeyPath:(NSString *)keyPath
                       ofObject:(id)object
                         change:(NSDictionary<NSKeyValueChangeKey, id> *)change
                        context:(void *)context {
-  if ([keyPath isEqualToString:@"status"] &&
-      [change[NSKeyValueChangeNewKey] integerValue] == AVPlayerStatusReadyToPlay)
-    [self play];
+    if ([keyPath isEqualToString:@"status"] &&
+        [change[NSKeyValueChangeNewKey] integerValue] == AVPlayerStatusReadyToPlay) {
+        [self play];
+    }
 }
+
 %end
 
 // Client-side video ad blocking

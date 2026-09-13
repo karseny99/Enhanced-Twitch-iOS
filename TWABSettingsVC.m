@@ -317,42 +317,43 @@ static const TWABLaunchOpt kLaunchOpts[] = {
         }
         case 2: {
             NSInteger row = indexPath.row;
-            if (row == 0)
+            if (row == 0) {
                 return [self switchCellWithTitle:LOC(@"settings.emotes.title", @"3rd-Party Emotes")
-                                        subtitle:LOC(@"settings.emotes.desc",
-                                                     @"Show 7TV, BetterTTV & FrankerFaceZ emotes in chat.")
-                                             on:_emotesEnabled
-                                         action:@selector(emotesSwitchChanged:)
-                                     identifier:@"EmotesSwitch"];
+                                        subtitle:LOC(@"settings.emotes.desc", @"Show 7TV, BetterTTV & FrankerFaceZ emotes in chat.")
+                                            on:_emotesEnabled
+                                        action:@selector(emotesSwitchChanged:)
+                                    identifier:@"EmotesSwitch"];
+            }
             
             if (!_emotesEnabled) return [UITableViewCell new];
 
-            if (row == 1)
+            if (row == 1) {
                 return [self switchCellWithTitle:LOC(@"settings.emotes.proxy.title", @"Emotes via Proxy")
-                                        subtitle:LOC(@"settings.emotes.proxy.desc",
-                                                     @"Route custom emote requests through a dedicated proxy server.")
-                                             on:_emotesProxyEnabled
-                                         action:@selector(emotesProxySwitchChanged:)
-                                     identifier:@"EmotesProxySwitch"];
+                                        subtitle:LOC(@"settings.emotes.proxy.desc", @"Route custom emote requests through a dedicated proxy server.")
+                                            on:_emotesProxyEnabled
+                                        action:@selector(emotesProxySwitchChanged:)
+                                    identifier:@"EmotesProxySwitch"];
+            }
 
             if (_emotesProxyEnabled) {
-                if (row == 2)
+                if (row == 2) {
                     return [self actionCellWithTitle:LOC(@"settings.emotes.proxy.url.title", @"Proxy URL")
-                                           subtitle:_emotesProxyUrl ?: TWAB_DEFAULT_EMOTE_PROXY
-                                         destructive:NO
-                                          disclosure:YES
-                                          identifier:@"EmotesProxyUrlCell"];
-                if (row == 3)
+                                        subtitle:_emotesProxyUrl ?: TWAB_DEFAULT_EMOTE_PROXY
+                                        destructive:NO
+                                        disclosure:YES
+                                        identifier:@"EmotesProxyUrlCell"];
+                }
+                if (row == 3) {
                     return [self actionCellWithTitle:LOC(@"settings.emotes.reload", @"Reload Emotes")
-                                           subtitle:LOC(@"settings.emotes.reload.desc",
-                                                        @"Clear the cache and re-fetch all emote sets.")
-                                         destructive:NO disclosure:NO identifier:@"ReloadEmotesCell"];
+                                        subtitle:LOC(@"settings.emotes.reload.desc", @"Clear the cache and re-fetch all emote sets.")
+                                        destructive:NO disclosure:NO identifier:@"ReloadEmotesCell"];
+                }
             } else {
-                if (row == 2)
+                if (row == 2) {
                     return [self actionCellWithTitle:LOC(@"settings.emotes.reload", @"Reload Emotes")
-                                           subtitle:LOC(@"settings.emotes.reload.desc",
-                                                        @"Clear the cache and re-fetch all emote sets.")
-                                         destructive:NO disclosure:NO identifier:@"ReloadEmotesCell"];
+                                        subtitle:LOC(@"settings.emotes.reload.desc", @"Clear the cache and re-fetch all emote sets.")
+                                        destructive:NO disclosure:NO identifier:@"ReloadEmotesCell"];
+                }
             }
             return [UITableViewCell new];
         }
@@ -913,8 +914,15 @@ static const NSInteger kProxyDownButtonTag = 0xAB02;
 }
 
 - (void)emotesSwitchChanged:(UISwitch *)sw {
+    _emotesEnabled = sw.on;
     [tweakDefaults setBool:sw.on forKey:TWABKeyEmotesEnabled];
-    self.emotesEnabled = sw.on;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationAutomatic];
+}
+
+- (void)emotesProxySwitchChanged:(UISwitch *)sw {
+    _emotesProxyEnabled = sw.on;
+    [tweakDefaults setBool:sw.on forKey:TWABKeyEmotesProxyEnabled];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 
 - (void)proxySwitchChanged:(UISwitch *)sw {
