@@ -841,6 +841,192 @@ static void twab_observeIRCLine(NSString *line) {
     if (roomId.length) twab_loadChannelEmotes(roomId);
 }
 
+static BOOL twab_isMediaText(NSString *text) {
+    if (!text.length || ![text containsString:@"https"]) return NO;
+
+    static NSRegularExpression *mediaRegex = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *pattern = @"https?://\\S*?(?:\\.(?:jpg|jpeg|png|gif|webp|gifv)|7tv\\.app/emotes/|kappa\\.lol/|imgur\\.com/|giphy\\.com/)";        
+        mediaRegex = [NSRegularExpression regularExpressionWithPattern:pattern
+                                                                options:NSRegularExpressionCaseInsensitive
+                                                                  error:nil];
+    });
+
+    return [mediaRegex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)] != nil;
+}
+
+static NSCache<NSString *, NSString *> *g7TvCache = nil;
+
+static void twab_prefetch7TvEmote(NSString *emoteId) {
+    if (!emoteId.length) return;
+
+    NSString *apiUrlStr = [NSString stringWithFormat:@"https://api.7tv.app/v3/emotes/%@", emoteId];
+    NSURL *url = [NSURL URLWithString:apiUrlStr];
+    
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 5.0;
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error || !data) return;
+
+        NSError *jsonErr = nil;
+        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonErr];
+        if (jsonErr || ![json isKindOfClass:[NSDictionary class]]) return;
+
+        BOOL isAnimated = [json[@"animated"] boolValue];
+        NSString *ext = isAnimated ? @"4x.gif" : @"4x.webp";
+
+        [g7TvCache setObject:ext forKey:emoteId];
+        os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Cached 7TV emote %{public}@ -> %{public}@", emoteId, ext);
+    }] resume];
+}
+
+static NSString *twab_resolveDirectMediaUrl(NSString *rawUrl) {
+    if (!rawUrl.length) return nil;
+
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        g7TvCache = [[NSCache alloc] init];
+        g7TvCache.countLimit = 50; 
+    });
+
+    // -------------------------------------------------------------------------
+    // 1. 7TV: https://7tv.app/emotes/{ID}
+    // 7tv.app/emotes/{ID} -> cdn.7tv.app/emote/{ID}.ext
+    // 7tv holds webp for any emote but webp displays static in client
+    // So using cache: if cache miss than return .webp by default and fetch api in background
+    // -------------------------------------------------------------------------
+    if ([rawUrl containsString:@"7tv.app/emotes/"]) {
+        NSRegularExpression *sevenTvRegex = [NSRegularExpression regularExpressionWithPattern:@"https?://7tv\\.app/emotes/([a-zA-Z0-9]+)"
+                                                                                       options:NSRegularExpressionCaseInsensitive
+                                                                                         error:nil];
+        NSTextCheckingResult *match = [sevenTvRegex firstMatchInString:rawUrl options:0 range:NSMakeRange(0, rawUrl.length)];
+        if (match && match.numberOfRanges > 1) {
+            NSString *emoteId = [rawUrl substringWithRange:[match rangeAtIndex:1]];
+
+            NSString *cachedExt = [g7TvCache objectForKey:emoteId];
+            if (cachedExt) {
+                NSString *directUrl = [NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/%@", emoteId, cachedExt];
+                os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Resolved 7TV URL (from cache): %{public}@ -> %{public}@", rawUrl, directUrl);
+                return directUrl;
+            }
+
+            // Cache miss: background prefetch with fallback to .webp
+            twab_prefetch7TvEmote(emoteId);
+            
+            NSString *fallbackUrl = [NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/4x.webp", emoteId];
+            os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Resolved 7TV URL (fallback .webp): %{public}@ -> %{public}@", rawUrl, fallbackUrl);
+            return fallbackUrl;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Kappa.lol: https://kappa.lol/{ID}
+    // Just passing as it works like direct url
+    // -------------------------------------------------------------------------
+    if ([rawUrl containsString:@"kappa.lol/"]) {
+        return rawUrl;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Imgur: imgur.com/<ID> -> i.imgur.com/<ID>.jpg
+    // Somehow .jpg is enough to display both animated and static media
+    // -------------------------------------------------------------------------
+    if ([rawUrl containsString:@"imgur.com/"]) {
+        
+        // ignore albums
+        if ([rawUrl containsString:@"/a/"] || [rawUrl containsString:@"/gallery/"]) {
+            os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Imgur album/gallery skipped: %{public}@", rawUrl);
+            return nil;
+        }
+
+        // pass direct urls
+        if ([rawUrl containsString:@".png"] || [rawUrl containsString:@".jpg"] || 
+            [rawUrl containsString:@".jpeg"] || [rawUrl containsString:@".gif"]) {
+            return rawUrl;
+        }
+
+        // imgur.com/<ID> -> i.imgur.com/<ID>.jpg
+        NSRegularExpression *imgurRegex = [NSRegularExpression regularExpressionWithPattern:@"https?://(?:i\\.)?imgur\\.com/([a-zA-Z0-9]+)$"
+                                                                                     options:NSRegularExpressionCaseInsensitive
+                                                                                       error:nil];
+        NSTextCheckingResult *match = [imgurRegex firstMatchInString:rawUrl options:0 range:NSMakeRange(0, rawUrl.length)];
+        if (match && match.numberOfRanges > 1) {
+            NSString *imageId = [rawUrl substringWithRange:[match rangeAtIndex:1]];
+            NSString *directUrl = [NSString stringWithFormat:@"https://i.imgur.com/%@.jpg", imageId];
+            os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Resolved Imgur page: %{public}@ -> %{public}@", rawUrl, directUrl);
+            return directUrl;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Giphy: https://giphy.com/gifs/... -> https://i.giphy.com/media/{ID}/giphy.gif
+    // -------------------------------------------------------------------------
+    if ([rawUrl containsString:@"giphy.com/"]) {
+        if ([rawUrl containsString:@"/media/"]) {
+            return rawUrl;
+        }
+
+        NSRegularExpression *giphyRegex = [NSRegularExpression regularExpressionWithPattern:@"https?://(?:www\\.)?giphy\\.com/gifs/(?:[a-zA-Z0-9-]+-)?([a-zA-Z0-9]+)"
+                                                                                    options:NSRegularExpressionCaseInsensitive
+                                                                                    error:nil];
+        NSTextCheckingResult *match = [giphyRegex firstMatchInString:rawUrl options:0 range:NSMakeRange(0, rawUrl.length)];
+        if (match && match.numberOfRanges > 1) {
+            NSString *giphyId = [rawUrl substringWithRange:[match rangeAtIndex:1]];
+            NSString *directUrl = [NSString stringWithFormat:@"https://i.giphy.com/media/%@/giphy.gif", giphyId];
+            
+            os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Resolved Giphy URL: %{public}@ -> %{public}@", rawUrl, directUrl);
+            return directUrl;
+        }
+    }
+
+    return rawUrl;
+}
+
+static NSString *twab_processGifLine(NSString *rawText, NSString *linePrefix, NSMutableString *tagsPart, NSString *middlePart) {
+    os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Candidate text detected: %{public}@", rawText);
+    NSError *regexErr = nil;
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:@"https?://\\S+"
+                                                                            options:NSRegularExpressionCaseInsensitive
+                                                                              error:&regexErr];
+    if (regexErr) {
+        os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Regex error: %{public}@", regexErr.localizedDescription);
+    } else {
+        NSTextCheckingResult *match = [regex firstMatchInString:rawText options:0 range:NSMakeRange(0, rawText.length)];
+        
+        if (match && match.range.location != NSNotFound) {
+            NSString *rawGifUrl = [rawText substringWithRange:match.range];
+            os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Extracted RAW URL: %{public}@", rawGifUrl);
+            
+            NSString *resolvedUrl = twab_resolveDirectMediaUrl(rawGifUrl);
+            if (!resolvedUrl.length) return nil;
+            
+            NSString *gifId = @"custom_gif";
+            
+            if (![tagsPart containsString:@"gifs="]) {
+                NSString *placeholder = @"[GIF]";
+                NSUInteger end = placeholder.length - 1; // 0-4 для "[GIF]"
+                
+                NSString *gifTag = [NSString stringWithFormat:@"gifs=0-%lu|%@|%@", 
+                                    (unsigned long)end, gifId, resolvedUrl];
+                
+                [tagsPart insertString:[NSString stringWithFormat:@"%@;", gifTag] atIndex:1];
+                
+                NSString *finalGifLine = [NSString stringWithFormat:@"%@%@%@", tagsPart, middlePart, placeholder];
+                os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Injecting combined line: %{public}@", finalGifLine);
+                
+                return finalGifLine;
+            } else {
+                os_log(OS_LOG_DEFAULT, "[TWAB-GIF] 'gifs=' tag already present. Skipping.");
+            }
+        } else {
+            os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Regex failed to find valid URL in text.");
+        }
+    }
+    return nil;
+}
+
 // Due to limitations, we cannot use special modifiers for other emotions
 // also some characters (such as zero‑width spaces, etc.) disrupt Twitch's internals
 // therefore, we clean the text
@@ -900,6 +1086,16 @@ static NSString *twab_cleanModifiers(NSString *text) {
     return [cleanWords componentsJoinedByString:@" "];
 }
 
+// "NOTE: It’s possible for a message to begin with with \001ACTION when /me is used by a user in chat. 
+// In these cases emote positions should be considered to begin after \001ACTION, 
+// which includes its succeeding whitespace"
+// https://dev.twitch.tv/docs/chat/irc/
+static NSUInteger twab_actionOffset(NSString *text) {
+    static NSString *actionPrefix = @"\001ACTION ";
+    return [text hasPrefix:actionPrefix] ? actionPrefix.length : 0;
+}
+
+
 static NSString *twab_injectIRCEmotes(NSString *line) {
     if (![line hasPrefix:@"@"]) return nil;
     NSRange privmsg = [line rangeOfString:@" PRIVMSG #"];
@@ -921,6 +1117,14 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSRange tagsEnd = [line rangeOfString:@" :"];
     if (tagsEnd.location == NSNotFound) return nil;
     NSMutableString *tagsPart = [[line substringToIndex:tagsEnd.location] mutableCopy];
+    
+    NSString *middlePart = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
+    
+    // Show some media formats
+    if (twab_isMediaText(rawText)) {
+        NSString *mediaUrl = twab_processGifLine(rawText, linePrefix, tagsPart, middlePart);
+        if(mediaUrl) return mediaUrl;
+    }
 
     NSRegularExpression *flagsRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:^|;)flags=[^;]*;?" options:0 error:nil];
     [flagsRegex replaceMatchesInString:tagsPart options:0 range:NSMakeRange(0, tagsPart.length) withTemplate:@""];
@@ -933,9 +1137,13 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSUInteger utf16Len = text.length;
     unichar buffer[utf16Len];
     [text getCharacters:buffer range:NSMakeRange(0, utf16Len)];
-
+    
+    // 0 if there is no action and action.length otherwise
+    // check description above the function
+    NSUInteger actionOffset = twab_actionOffset(text);
+    
     NSUInteger wordStartUTF16 = 0;
-
+    
     for (NSUInteger i = 0; i <= utf16Len; i++) {
         BOOL isEnd = (i == utf16Len);
         unichar c = isEnd ? ' ' : buffer[i];
@@ -949,8 +1157,9 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
                 NSString *fakeId = twab_fakeIdForWord(word, roomId); 
                 
                 if (fakeId) {
-                    NSUInteger end = i - 1; 
-                    NSString *rangeStr = [NSString stringWithFormat:@"%lu-%lu", (unsigned long)wordStartUTF16, (unsigned long)end];
+                    NSUInteger start = wordStartUTF16 - actionOffset;
+                    NSUInteger end = i - 1 - actionOffset; 
+                    NSString *rangeStr = [NSString stringWithFormat:@"%lu-%lu", (unsigned long)start, (unsigned long)end];
                     
                     if (!emotesMap[fakeId]) {
                         emotesMap[fakeId] = [NSMutableArray array];
@@ -1059,6 +1268,17 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
         NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:lines.count];
         BOOL changed = NO;
         for (NSString *line in lines) {
+
+            // if ([line containsString:@"PRIVMSG"]) {
+            //     if ([line containsString:@"giphy.com"] || 
+            //         [line containsString:@".gif"] || 
+            //         [line containsString:@"emotes="] || 
+            //         [line containsString:@"badges="]) {
+                    
+            //         NSLog(@"[TWAB-GIF-SNIFF] Raw IRC Line: %@", line);
+            //     }
+            // }
+
             twab_observeIRCLine(line);  
             
             if ([line containsString:@"CLEARMSG"]) {
