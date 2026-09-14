@@ -857,16 +857,18 @@ static NSString *twab_cleanModifiers(NSString *text) {
     for (NSUInteger i = 0; i < len; i++) {
         unichar c = buf[i];
         
-        // Zero-width & formatting spaces
-        if (c == 0x200B || c == 0x200C || c == 0x200D || c == 0xFEFF) {
+        // Zero-width spaces, joiners, formatting, variation selectors (BMP)
+        if (c == 0x200B || c == 0x200C || c == 0x200D || c == 0x200E || c == 0x200F || 
+            c == 0xFEFF || c == 0x2060 || (c >= 0xFE00 && c <= 0xFE0F)) {
             continue;
         }
         
-        // U+E0000 - U+E07FF tag characters (High surrogate 0xDB40 + Low surrogate 0xDC00..0xDC7F)
+        // U+E0000 - U+E01EF tag characters & variation selector supplements
+        // High surrogate 0xDB40 + Low surrogate 0xDC00..0xDFFF
         if (c == 0xDB40 && i + 1 < len) {
             unichar nextC = buf[i + 1];
-            if (nextC >= 0xDC00 && nextC <= 0xDC7F) {
-                i++; // Skip both units of the surrogate pair
+            if (nextC >= 0xDC00 && nextC <= 0xDFFF) {
+                i++; 
                 continue;
             }
         }
@@ -932,12 +934,9 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     unichar buffer[utf16Len];
     [text getCharacters:buffer range:NSMakeRange(0, utf16Len)];
 
-    BOOL textModified = NO;
-    NSUInteger codePointIndex = 0;
-    NSUInteger wordStartCodePoint = 0;
     NSUInteger wordStartUTF16 = 0;
 
-    for (NSUInteger i = 0; i <= utf16Len; ) {
+    for (NSUInteger i = 0; i <= utf16Len; i++) {
         BOOL isEnd = (i == utf16Len);
         unichar c = isEnd ? ' ' : buffer[i];
         BOOL isSpace = (c == ' ');
@@ -950,27 +949,17 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
                 NSString *fakeId = twab_fakeIdForWord(word, roomId); 
                 
                 if (fakeId) {
-                    NSUInteger end = codePointIndex - 1;
-                    NSString *rangeStr = [NSString stringWithFormat:@"%lu-%lu", (unsigned long)wordStartCodePoint, (unsigned long)end];
+                    NSUInteger end = i - 1; 
+                    NSString *rangeStr = [NSString stringWithFormat:@"%lu-%lu", (unsigned long)wordStartUTF16, (unsigned long)end];
                     
                     if (!emotesMap[fakeId]) {
                         emotesMap[fakeId] = [NSMutableArray array];
                     }
                     [emotesMap[fakeId] addObject:rangeStr];
-
-                    textModified = YES;
-                    // os_log(OS_LOG_DEFAULT, "[TWAB-EmoteFound] fakeId=%{public}@ word=%{public}@", fakeId, word);
                 }
             }
             wordStartUTF16 = i + 1;
-            wordStartCodePoint = codePointIndex + 1;
         }
-
-        if (isEnd) break;
-
-        BOOL isSurrogate = (c >= 0xD800 && c <= 0xDBFF) && (i + 1 < utf16Len);
-        i += isSurrogate ? 2 : 1;
-        codePointIndex++;
     }
 
     if (emotesMap.count == 0) {
@@ -978,9 +967,7 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
         return [linePrefix stringByAppendingString:text];
     }
 
-    NSString *finalText = textModified ? [NSString stringWithCharacters:buffer length:utf16Len] : text;
-
-    NSMutableArray<NSString *> *newEntries = [NSMutableArray array];
+    NSMutableArray<NSString *> *newEntries = [NSMutableArray arrayWithCapacity:emotesMap.count];
     for (NSString *fakeId in emotesMap) {
         NSString *ranges = [emotesMap[fakeId] componentsJoinedByString:@","];
         [newEntries addObject:[NSString stringWithFormat:@"%@:%@", fakeId, ranges]];
@@ -1010,9 +997,7 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     }
 
     NSString *lineMiddle = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
-    NSString *finalReconstructedLine = [newTags stringByAppendingFormat:@"%@%@", lineMiddle, finalText];
-    // os_log(OS_LOG_DEFAULT, "[TWAB-EmoteFinalIRC] %{public}@", finalReconstructedLine);
-    return finalReconstructedLine;
+    return [newTags stringByAppendingFormat:@"%@%@", lineMiddle, text];
 }
 
 // Wrap the completion handler to rewrite each received text frame.
