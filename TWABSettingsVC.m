@@ -131,20 +131,22 @@ extern NSArray<NSDictionary *> *twab_classDiagnostics(void);
 // separators so a single-proxy legacy stored value parses cleanly and
 // pasted comma-separated lists from elsewhere just work.
 - (void)loadProxiesFromDefaults {
-    NSString *raw = [tweakDefaults stringForKey:TWABKeyAdBlockProxy] ?: @"";
-    NSMutableCharacterSet *seps = [NSMutableCharacterSet
-        characterSetWithCharactersInString:@","];
+    NSString *raw = [tweakDefaults stringForKey:TWABKeyAdBlockProxy];
+    
+    if (!raw.length) {
+        raw = @"prefix+https://proxy4.rte.net.ru/,prefix+https://proxy5.rte.net.ru/,prefix+https://proxy6.rte.net.ru/,prefix+https://proxy7.rte.net.ru/";
+    }
+
+    NSMutableCharacterSet *seps = [NSMutableCharacterSet characterSetWithCharactersInString:@","];
     [seps formUnionWithCharacterSet:[NSCharacterSet newlineCharacterSet]];
     NSArray *split = [raw componentsSeparatedByCharactersInSet:seps];
     NSMutableArray *clean = [NSMutableArray array];
     for (NSString *s in split) {
-        NSString *t = [s stringByTrimmingCharactersInSet:
-            [NSCharacterSet whitespaceCharacterSet]];
+        NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         if (t.length) [clean addObject:t];
     }
     self.proxies = clean;
 }
-
 // Persist as newline-joined string. Trim empty entries on save so the
 // list stays clean even if a user clears a field without deleting the row.
 - (void)saveProxiesToDefaults {
@@ -305,7 +307,7 @@ static const TWABLaunchOpt kLaunchOpts[] = {
             if (row == 1)
                 return [self switchCellWithTitle:LOC(@"settings.custom_proxy.title", @"Custom Proxy")
                                         subtitle:LOC(@"settings.custom_proxy.desc",
-                                                     @"Use your own proxy servers instead of the default.")
+                                                     @"Use your own proxy servers instead of the default. Use 'prefix+https://your.url/' format for prefix proxies.")
                                              on:_customProxyEnabled
                                          action:@selector(customProxySwitchChanged:)
                                      identifier:@"CustomProxySwitch"];
@@ -861,7 +863,7 @@ static const NSInteger kProxyDownButtonTag = 0xAB02;
     if (section == 1 && self.adblockEnabled && self.proxyEnabled && self.customProxyEnabled) {
         text = LOC(@"settings.proxy.footer.multi",
                    @"Proxies are tried in order. The first to respond 200 to /ping rewrites "
-                   @"playlists (V2 / ttv-lol-pro format). Otherwise the first valid proxy "
+                   @"playlists (prefix+ / V2 / ttv-lol-pro format). Otherwise the first valid proxy "
                    @"tunnels them via HTTP CONNECT. Use ↑↓ to reorder, swipe a "
                    @"row to delete.");
     } else {

@@ -828,7 +828,11 @@ static void twab_checkClass(const char *name) {
   if (![tweakDefaults objectForKey:TWABKeyAdBlockProxyEnabled])
     [tweakDefaults setBool:YES forKey:TWABKeyAdBlockProxyEnabled];
   if (![tweakDefaults objectForKey:TWABKeyAdBlockCustomProxyEnabled])
-    [tweakDefaults setBool:NO forKey:TWABKeyAdBlockCustomProxyEnabled];
+    [tweakDefaults setBool:YES forKey:TWABKeyAdBlockCustomProxyEnabled];
+  if (![tweakDefaults objectForKey:TWABKeyAdBlockProxy]) { 
+    NSString *defaultProxies = @"prefix+https://proxy4.rte.net.ru/,prefix+https://proxy5.rte.net.ru/,prefix+https://proxy6.rte.net.ru/,prefix+https://proxy7.rte.net.ru/";
+    [tweakDefaults setObject:defaultProxies forKey:TWABKeyAdBlockProxy];
+  }
   if (![tweakDefaults objectForKey:TWABKeyDisableWatchLimit])
     [tweakDefaults setBool:YES forKey:TWABKeyDisableWatchLimit];
   if (![tweakDefaults objectForKey:TWABKeyHideAdFreeButton])

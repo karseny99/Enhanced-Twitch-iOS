@@ -25,6 +25,11 @@ NSString *twab_effectiveProxyAddress(void) {
 NSURL *twab_normalizedProxyURL(NSString *address) {
     if (!address.length) return nil;
     NSString *normalized = address;
+    
+    if ([normalized hasPrefix:@"prefix+"]) {
+        normalized = [normalized substringFromIndex:7];
+    }
+    
     if (![normalized hasPrefix:@"http://"] && ![normalized hasPrefix:@"https://"]) {
         normalized = [@"http://" stringByAppendingString:normalized];
     }

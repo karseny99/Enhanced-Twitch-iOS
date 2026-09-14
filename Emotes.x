@@ -722,7 +722,7 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     if (twab_isMasterPlaylistHost(request.URL.host)) {
         BOOL proxyEnabled = [tweakDefaults boolForKey:TWABKeyAdBlockProxyEnabled];
         NSArray<NSString *> *proxyAddrs = twab_effectiveProxyAddresses();
-        // os_log(OS_LOG_DEFAULT, "[TWAB-URL] master playlist seen host=%{public}@ adBlock=%d proxyEnabled=%d proxies=%lu", request.URL.host, adBlockOn, proxyEnabled, (unsigned long)proxyAddrs.count);
+        os_log(OS_LOG_DEFAULT, "[TWAB-URL] master playlist seen host=%{public}@ adBlock=%d proxyEnabled=%d proxies=%lu", request.URL.host, adBlockOn, proxyEnabled, (unsigned long)proxyAddrs.count);
 
         if (adBlockOn && proxyEnabled && proxyAddrs.count && !twab_isExternalPlayback()) {
             if (twab_userIsAdExempt(request.URL.query)) {
@@ -730,18 +730,30 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
             } else {
                 BOOL rewrote = NO;
                 for (NSString *proxyAddr in proxyAddrs) {
-                    NSURL *proxyURL = twab_normalizedProxyURL(proxyAddr);
+                    BOOL isPrefixProxy = [proxyAddr hasPrefix:@"prefix+"];
+                    NSString *cleanAddr = isPrefixProxy ? [proxyAddr substringFromIndex:7] : proxyAddr;
+
+                    NSURL *proxyURL = twab_normalizedProxyURL(cleanAddr);
                     if (!proxyURL) continue;
-                    NSURL *rewritten = [request.URL twab_URLWithProxyURL:proxyURL];
-                    if (![rewritten isEqual:request.URL]) {
-                        // os_log(OS_LOG_DEFAULT, "[TWAB-URL] V2-rewrote master playlist via %{public}@:%{public}@", proxyURL.host, proxyURL.port ?: @0);
-                        if (![request isKindOfClass:NSMutableURLRequest.class]) request = request.mutableCopy;
+
+                    NSURL *rewritten = nil;
+
+                    if (isPrefixProxy) {
+                        rewritten = [request.URL twab_URLWithPrefixProxyString:proxyURL.absoluteString];
+                    } else {
+                        rewritten = [request.URL twab_URLWithProxyURL:proxyURL];
+                    }
+
+                    if (rewritten && ![rewritten isEqual:request.URL]) {
+                        if (![request isKindOfClass:NSMutableURLRequest.class]) {
+                            request = request.mutableCopy;
+                        }
                         ((NSMutableURLRequest *)request).URL = rewritten;
-                        // Inject Basic auth header — NSURLSession ignores
-                        // user:pass embedded in URLs, but the proxy needs
-                        // it to authorize the request.
+
                         NSString *auth = twab_basicAuthHeader(proxyURL);
-                        if (auth) [(NSMutableURLRequest *)request setValue:auth forHTTPHeaderField:@"Authorization"];
+                        if (auth) {
+                            [(NSMutableURLRequest *)request setValue:auth forHTTPHeaderField:@"Authorization"];
+                        }
                         rewrote = YES;
                         break;
                     }
@@ -770,7 +782,9 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
                             }
                         }
                     }
-                    // os_log(OS_LOG_DEFAULT, "[TWAB-URL] master playlist NOT rewritten/routed host=%{public}@", request.URL.host);
+                    os_log(OS_LOG_DEFAULT, "[TWAB-URL] master playlist NOT rewritten/routed host=%{public}@", request.URL.host);
+                } else {
+                    os_log(OS_LOG_DEFAULT, "[TWAB-URL] master playlist rewritten/routed host=%{public}@", request.URL.host);
                 }
             }
         }
@@ -869,7 +883,7 @@ static NSString *twab_cleanModifiers(NSString *text) {
     static NSSet<NSString *> *modifiers = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        modifiers = [NSSet setWithObjects:@"r!", @"l!", @"v!", @"h!", @"s!", @"w!", @"c!", @"p!", "z!", nil];
+        modifiers = [NSSet setWithObjects:@"r!", @"l!", @"v!", @"h!", @"s!", @"w!", @"c!", @"p!", @"z!", nil];
     });
 
     NSArray<NSString *> *words = [cleaned componentsSeparatedByString:@" "];

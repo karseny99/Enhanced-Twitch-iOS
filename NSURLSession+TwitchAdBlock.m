@@ -11,13 +11,18 @@
 NSDictionary *TWABParseProxyAddress(NSString *address) {
     if (!address.length) return nil;
     NSString *normalized = address;
-    // Add scheme if missing so NSURL can parse it
+    
+    if ([normalized hasPrefix:@"prefix+"]) {
+        normalized = [normalized substringFromIndex:7];
+    }
+    
     if (![normalized hasPrefix:@"http://"] && ![normalized hasPrefix:@"https://"]) {
         normalized = [@"http://" stringByAppendingString:normalized];
     }
     NSURL *url = [NSURL URLWithString:normalized];
     if (!url.host) return nil;
-    NSNumber *port = url.port ?: @8080;
+    
+    NSNumber *port = url.port ?: ([normalized hasPrefix:@"https://"] ? @443 : @8080);
     return @{
         @"host" : url.host,
         @"port" : port,

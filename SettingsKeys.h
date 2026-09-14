@@ -5,6 +5,11 @@
 // writes. Use these constants everywhere instead of @"..." literals so a
 // typo becomes a compile-time error rather than a silently-NO boolForKey.
 
+// extern NSString *const TWABKeyUsePrefixProxy;
+extern NSString *const TWABKeyPrefixProxyAddress;
+extern NSString *const TWABDefaultRTEServers;
+extern NSString *twab_activeRTEProxy;
+
 extern NSString *const TWABKeyAdBlockEnabled;
 extern NSString *const TWABKeyAdBlockProxyEnabled;
 extern NSString *const TWABKeyAdBlockCustomProxyEnabled;
