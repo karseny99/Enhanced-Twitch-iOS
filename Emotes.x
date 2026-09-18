@@ -8,7 +8,7 @@
 //      produces EmoteTokens.
 //
 //   2. Hook __NSURLSessionLocal.dataTaskWithRequest:
-//      When Twitch fetches https://static-cdn.jtvnw.net/emoticons/v2/{N}/...
+//      When Twitch fetches https://static-cdn.jtvnw.net/emoticons/v(1|2)/{N}/...
 //      where {N} is one of our synthetic IDs, rewrite the URL to the real
 //      7TV/BTTV/FFZ CDN.
 //
@@ -50,9 +50,8 @@ extern BOOL twab_isExternalPlayback(void);  // Cast/AirPlay — skip proxy rewri
 extern NSUserDefaults *tweakDefaults;
 
 // ─── Emote registry ─────────────────────────────────────────────────────────
-//
-// Synthetic numeric IDs in [9_000_000_000, 9_999_999_999]. Real Twitch IDs are
-// always < 10 digits (~hundreds of millions) so no collision risk.
+
+static void twab_fetchNetworkEmotesForRoom(NSString *room, void (^completion)(void));
 
 static NSString *const TWAB_GLOBAL_ROOM = @"__global__";
 static const NSUInteger kMaxCachedRooms = 10;
@@ -74,21 +73,6 @@ static dispatch_queue_t twab_emoteQueue(void) {
                                   DISPATCH_QUEUE_CONCURRENT);
     });
     return q;
-}
-
-
-static NSMutableDictionary *twab_byWord(void) {
-    static NSMutableDictionary *m;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ m = [NSMutableDictionary dictionary]; });
-    return m;
-}
-
-static NSMutableDictionary *twab_roomFakeIds(void) {
-    static NSMutableDictionary *m;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ m = [NSMutableDictionary dictionary]; });
-    return m;
 }
 
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *twab_roomEmotesStorage(void) {
@@ -114,23 +98,51 @@ static NSMutableArray<NSString *> *twab_lruRooms(void) {
     return a;
 }
 
-static NSMutableSet<NSString *> *twab_loadedRooms(void) {
-    static NSMutableSet *s;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [NSMutableSet set]; });
-    return s;
+static void twab_touchRoomInLRU(NSString *roomId) {
+    if (!roomId.length || [roomId isEqualToString:TWAB_GLOBAL_ROOM]) return;
+    
+    NSMutableArray *lru = twab_lruRooms();
+    [lru removeObject:roomId];
+    [lru addObject:roomId];
+    
+    NSMutableDictionary *storage = twab_roomEmotesStorage();
+    NSMutableDictionary *byFake = twab_byFakeId();
+    
+    while (lru.count > kMaxCachedRooms) {
+        NSString *evicted = lru.firstObject;
+        [lru removeObjectAtIndex:0];
+        
+        NSDictionary *evictedWords = storage[evicted];
+        if (evictedWords) {
+            for (NSDictionary *entry in evictedWords.allValues) {
+                NSString *fakeId = entry[@"fake"];
+                if (fakeId) [byFake removeObjectForKey:fakeId];
+            }
+        }
+        
+        [storage removeObjectForKey:evicted];
+        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Evicted room=%{public}@", evicted);
+    }
 }
 
-static uint64_t twab_nextSyntheticId(void) {
-    static _Atomic uint64_t counter = 9000000000;
-    return atomic_fetch_add(&counter, 1);
+
+// - Integer used for fakeId is quite difficult to sync with caching
+// and injecting to ChannelEmote sets so they are replaced with
+// deterministic format - emotesv2_{provider}_{realId}_{roomId}
+// 
+// - Tried to use shorter format of fakeId - {provider}_{realId}_{roomId} 
+// but client shows emotes in a worse way than it was 
+// when integer was used, so I tried to use emotesv2 prefix 
+// as new native emotes does and it worked fine
+static NSString *twab_makeFakeId(NSString *provider, NSString *realId, NSString* roomId) {
+    if (!provider.length || !realId.length || !roomId.length) return nil;
+    return [NSString stringWithFormat:@"emotesv2_%@_%@_%@", provider, realId, roomId];
 }
 
 // Register an emote word -> (provider, realId, animated, room). Allocates a
-// synthetic id and updates all indexes atomically. First write wins per
-// word; later writes with the same word are silently dropped, even from
-// a different room. `room` of nil means "global" — never evicted. The
-// `animated` flag drives format selection in twab_rewriteEmoteURL —
+// synthetic id and updates all indexes atomically.
+// `room` of nil means "global" — never evicted. 
+// The `animated` flag drives format selection in twab_rewriteEmoteURL —
 // animated emotes need .gif on 7TV (only GIF carries animation in the
 // renderer); static emotes need .webp (some 7TV emotes lack a GIF
 // variant entirely and .gif would 404).
@@ -138,48 +150,27 @@ static void twab_registerEmote(NSString *word, NSString *provider,
                                NSString *realId, NSString *room,
                                BOOL animated) {
     if (!word.length || !provider.length || !realId.length) return;
-    NSString *roomKey = room.length ? room : TWAB_GLOBAL_ROOM;
+    NSString *roomId = room.length ? room : TWAB_GLOBAL_ROOM;
     
     dispatch_barrier_async(twab_emoteQueue(), ^{
         NSMutableDictionary *storage = twab_roomEmotesStorage();
         
-        NSMutableDictionary *roomWords = storage[roomKey];
+        NSMutableDictionary *roomWords = storage[roomId];
         if (!roomWords) {
             roomWords = [NSMutableDictionary dictionary];
-            storage[roomKey] = roomWords;
-            
-            if (![roomKey isEqualToString:TWAB_GLOBAL_ROOM]) {
-                NSMutableArray *lru = twab_lruRooms();
-                [lru removeObject:roomKey];
-                [lru addObject:roomKey];
-                
-                while (lru.count > kMaxCachedRooms) {
-                    NSString *evicted = lru.firstObject;
-                    [lru removeObjectAtIndex:0];
-                    [storage removeObjectForKey:evicted];
-                    [twab_loadedRooms() removeObject:evicted];
-                    
-                    // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] evicted room=%{public}@", evicted);
-                }
-            }
+            storage[roomId] = roomWords;
         }
         
-        // Check for cache prefetchers
-        NSDictionary *existingEntry = roomWords[word];
-        NSString *fakeId = nil;
+        twab_touchRoomInLRU(roomId);
         
-        if (existingEntry) {
-            fakeId = existingEntry[@"fake"];
-        } else {
-            fakeId = [NSString stringWithFormat:@"%llu", twab_nextSyntheticId()];
-        }
-        
+        NSString *fakeId = twab_makeFakeId(provider, realId, roomId);
+
         NSDictionary *entry = @{
             @"provider": provider,
             @"id": realId,
             @"fake": fakeId,
             @"word": word,
-            @"room": roomKey,
+            @"room": roomId,
             @"animated": @(animated)
         };
         
@@ -227,6 +218,14 @@ static NSDictionary *twab_entryForFakeId(NSString *fakeId) {
 // surprise null/array/string at any level fails the request rather than
 // crashing the chat thread.
 
+// Current custom emote load process
+// 0. GQL query with "operationName":"ChannelEmotes" triggers emote set loading 
+// 1. Load room's emote set if there is a local one for room-id
+// 2. Prefetch custom cdns if there is no local file
+// 3. (If local file exists) Launch background task to check if there are changes in emote sets
+// 4. (If local file exists) Update local file or pass
+// 5. Save cache file
+
 // Get path to emote's cache by room id
 static NSString *twab_cachePathForRoom(NSString *roomId) {
     if (!roomId.length) return nil;
@@ -255,6 +254,15 @@ static void twab_saveRoomCache(NSString *roomId) {
     });
 }
 
+// Update file's modification time
+// so the cache cleanup can sort correctly
+static void twab_touchCacheFile(NSString *filePath) {
+    if (!filePath.length) return;
+    NSDictionary *attrs = @{NSFileModificationDate: [NSDate date]};
+    [[NSFileManager defaultManager] setAttributes:attrs ofItemAtPath:filePath error:nil];
+}
+
+
 // Load emote's cache by room id
 static BOOL twab_loadRoomCacheSync(NSString *roomId) {
     if (!roomId.length) return NO;
@@ -263,28 +271,131 @@ static BOOL twab_loadRoomCacheSync(NSString *roomId) {
     
     if (!cachedData || cachedData.count == 0) return NO;
     
-    NSMutableDictionary *storage = twab_roomEmotesStorage();
-    NSMutableDictionary *roomWords = storage[roomId];
-    if (!roomWords) {
-        roomWords = [NSMutableDictionary dictionary];
-        storage[roomId] = roomWords;
-    }
-    
     for (NSString *word in cachedData) {
         NSDictionary *entry = cachedData[word];
-        if (entry && !roomWords[word]) {
-            roomWords[word] = entry;
-            NSString *fakeId = entry[@"fake"];
-            if (fakeId) {
-                twab_byFakeId()[fakeId] = entry;
-            }
-        }
+        if (!entry) continue;
+        
+        NSString *provider = entry[@"provider"];
+        NSString *realId   = entry[@"id"];
+        BOOL animated      = [entry[@"animated"] boolValue];
+
+        twab_registerEmote(word, provider, realId, roomId, animated);
     }
     
     os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Loaded %lu emotes from cache for room=%{public}@", (unsigned long)cachedData.count, roomId);
+    twab_touchCacheFile(path); 
     return YES;
 }
 
+// Called once at startup
+// Deletes the room's emote cache if more than 30 days have passed since last usage
+// or there are more than 50 cached rooms already
+void CleanupEmoteCache(void) {
+    dispatch_async(twab_emoteQueue(), ^{
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+
+        NSString *cachesDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        NSURL *cachesURL = [NSURL fileURLWithPath:cachesDir isDirectory:YES];
+
+        NSError *error = nil;
+        NSArray<NSURL *> *allFiles = [fm contentsOfDirectoryAtURL:cachesURL
+                                    includingPropertiesForKeys:@[NSURLContentModificationDateKey]
+                                                        options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                            error:&error];
+
+        NSPredicate *roomCachePredicate = [NSPredicate predicateWithBlock:^BOOL(NSURL *fileURL, NSDictionary *bindings) {
+            NSString *fileName = fileURL.lastPathComponent;
+            return [fileName hasPrefix:@"twab_room_cache_"] && [fileName hasSuffix:@".plist"];
+        }];
+        NSArray<NSURL *> *files = [allFiles filteredArrayUsingPredicate:roomCachePredicate];
+
+        if (!files || files.count == 0) return;
+
+        NSDate *expirationDate = [NSDate dateWithTimeIntervalSinceNow:-(30 * 24 * 60 * 60)];
+
+        NSMutableArray<NSURL *> *sortedFiles = [files mutableCopy];
+        [sortedFiles sortUsingComparator:^NSComparisonResult(NSURL *url1, NSURL *url2) {
+            NSDate *d1, *d2;
+            [url1 getResourceValue:&d1 forKey:NSURLContentModificationDateKey error:nil];
+            [url2 getResourceValue:&d2 forKey:NSURLContentModificationDateKey error:nil];
+            return [d2 compare:d1]; 
+        }];
+
+        const NSUInteger kMaxRoomsLimit = 50;
+
+        for (NSUInteger i = 0; i < sortedFiles.count; i++) {
+            NSURL *fileURL = sortedFiles[i];
+            NSDate *modDate = nil;
+            [fileURL getResourceValue:&modDate forKey:NSURLContentModificationDateKey error:nil];
+
+            BOOL isTooOld = modDate && ([modDate compare:expirationDate] == NSOrderedAscending);
+            BOOL isOverCapacity = (i >= kMaxRoomsLimit);
+
+            if (isTooOld || isOverCapacity) {
+                os_log(OS_LOG_DEFAULT, "[TWAB-Storage] Removing cache file (too old or over cap), file=%{public}@", fileURL);
+                [fm removeItemAtURL:fileURL error:nil];
+            }
+        }
+    });
+}
+
+
+static NSDictionary *twab_makeEmoteFingerprint(NSDictionary *words) {
+    if (!words || words.count == 0) return @{};
+    
+    NSMutableDictionary *fp = [NSMutableDictionary dictionaryWithCapacity:words.count];
+    [words enumerateKeysAndObjectsUsingBlock:^(NSString *word, NSDictionary *entry, BOOL *stop) {
+        if (entry[@"id"]) fp[word] = entry[@"id"];
+    }];
+    return fp;
+}
+
+static NSMutableSet *twab_activeSyncRooms(void) {
+    static NSMutableSet *set = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        set = [NSMutableSet set];
+    });
+    return set;
+}
+
+static void twab_syncAndVerifyEmoteCache(NSString *room) {
+    if (!room.length) return;
+
+    NSMutableSet *activeSyncs = twab_activeSyncRooms();
+    if ([activeSyncs containsObject:room]) {
+        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Sync already in progress for room=%{public}@, skipping", room);
+        return;
+    }
+    [activeSyncs addObject:room];
+
+    NSDictionary *storage = twab_roomEmotesStorage();
+    NSDictionary *cachedSnapshot = [storage[room] copy];
+
+    os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Starting background network sync for room=%{public}@", room);
+
+    twab_fetchNetworkEmotesForRoom(room, ^{
+        NSDictionary *currentWords = storage[room];
+
+        if (!cachedSnapshot || cachedSnapshot.count == 0) {
+            twab_saveRoomCache(room);
+            os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Initial cache created & saved for room=%{public}@", room);
+        } else {
+            NSDictionary *oldFp = twab_makeEmoteFingerprint(cachedSnapshot);
+            NSDictionary *newFp = twab_makeEmoteFingerprint(currentWords);
+
+            if (![oldFp isEqualToDictionary:newFp]) {
+                twab_saveRoomCache(room);
+                os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Emotes updated from network, saved new cache for room=%{public}@", room);
+            } else {
+                os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Network emotes identical to cache, skipping disk write for room=%{public}@", room);
+            }
+        }
+
+        [activeSyncs removeObject:room];
+    });
+}
 
 static NSString *twab_urlWithProxy(NSString *urlString) {
     id enabledObj = [tweakDefaults objectForKey:TWABKeyEmotesProxyEnabled];
@@ -303,9 +414,16 @@ static NSString *twab_urlWithProxy(NSString *urlString) {
     return [NSString stringWithFormat:@"%@/%@", proxyURL, urlString];
 }
 
-static void twab_load7TVSet(NSString *url, NSString *room) {
+static void twab_load7TVSet(NSString *url, NSString *room, void (^completion)(void)) {
+    NSURL *requestURL = [NSURL URLWithString:url];
+    if (!requestURL) {
+        if (completion) completion();
+        return;
+    }
+    
     [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url]
-                              completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+                completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    @try {
         if (e || !d) {
             os_log_error(OS_LOG_DEFAULT, "[TWAB-Emote] 7TV fetch failed url=%{public}@ err=%{public}@",
                          url, e.localizedDescription);
@@ -338,50 +456,63 @@ static void twab_load7TVSet(NSString *url, NSString *room) {
             }
         }
         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] 7TV +%lu %{public}@", (unsigned long)n, url);
+    } @finally {
+        if (completion) completion();
+    }
     }] resume];
 }
 
-static void twab_loadBTTVChannel(NSString *roomId, NSString *urlString) {
+static void twab_loadBTTVChannel(NSString *roomId, NSString *urlString, void (^completion)(void)) {
+    NSURL *requestURL = [NSURL URLWithString:urlString];
+    if (!requestURL) {
+        if (completion) completion();
+        return;
+    }
+
     if (!roomId.length || !urlString.length) return;
 
     NSURL *url = [NSURL URLWithString:urlString];
 
     [[NSURLSession.sharedSession dataTaskWithURL:url
-                              completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (e || !d) {
-            os_log_error(OS_LOG_DEFAULT,
-                         "[TWAB-Emote] BTTV channel fetch failed room=%{public}@ err=%{public}@",
-                         roomId, e.localizedDescription);
-            return;
-        }
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        @try {        
+            if (e || !d) {
+                os_log_error(OS_LOG_DEFAULT,
+                            "[TWAB-Emote] BTTV channel fetch failed room=%{public}@ err=%{public}@",
+                            roomId, e.localizedDescription);
+                return;
+            }
 
-        id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-        if (![j isKindOfClass:NSDictionary.class]) return;
+            id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+            if (![j isKindOfClass:NSDictionary.class]) return;
 
-        NSUInteger n = 0;
+            NSUInteger n = 0;
 
-        for (NSString *key in @[ @"channelEmotes", @"sharedEmotes" ]) {
-            id arr = j[key];
-            if (![arr isKindOfClass:NSArray.class]) continue;
+            for (NSString *key in @[ @"channelEmotes", @"sharedEmotes" ]) {
+                id arr = j[key];
+                if (![arr isKindOfClass:NSArray.class]) continue;
 
-            for (id em in arr) {
-                if (![em isKindOfClass:NSDictionary.class]) continue;
+                for (id em in arr) {
+                    if (![em isKindOfClass:NSDictionary.class]) continue;
 
-                NSString *code = em[@"code"];
-                NSString *eid = em[@"id"];
-                NSString *imgType = em[@"imageType"];
+                    NSString *code = em[@"code"];
+                    NSString *eid = em[@"id"];
+                    NSString *imgType = em[@"imageType"];
 
-                BOOL animated = [imgType isKindOfClass:NSString.class] &&
-                                [imgType isEqualToString:@"gif"];
+                    BOOL animated = [imgType isKindOfClass:NSString.class] &&
+                                    [imgType isEqualToString:@"gif"];
 
-                if ([code isKindOfClass:NSString.class] && code.length &&
-                    [eid isKindOfClass:NSString.class] && eid.length) {
-                    twab_registerEmote(code, @"bttv", eid, roomId, animated);
-                    n++;
+                    if ([code isKindOfClass:NSString.class] && code.length &&
+                        [eid isKindOfClass:NSString.class] && eid.length) {
+                        twab_registerEmote(code, @"bttv", eid, roomId, animated);
+                        n++;
+                    }
                 }
             }
+            os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV +%lu %{public}@", (unsigned long)n, url);
+        } @finally {
+            if (completion) completion();
         }
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV +%lu %{public}@", (unsigned long)n, url);
     }] resume];
 }
 
@@ -420,6 +551,7 @@ static void twab_loadBTTVGlobal(NSString *urlString) {
                 n++;
             }
         }
+        os_log(OS_LOG_DEFAULT, "[TWAB-Emote] BTTV: Loaded +%lu global emotes", (unsigned long)n);
     }] resume];
 }
 
@@ -501,7 +633,7 @@ static void twab_loadFFZSet(NSString *url, NSString *room, void(^completion)(BOO
                 for (id em in arr) {
                     if (![em isKindOfClass:NSDictionary.class]) continue;
 
-                    NSString *name = em[@"name"]; // Родной FFZ использует "name"
+                    NSString *name = em[@"name"]; 
                     NSNumber *idNum = em[@"id"];
                     id animatedDict = em[@"animated"];
                     BOOL animated = [animatedDict isKindOfClass:NSDictionary.class] && ((NSDictionary *)animatedDict).count > 0;
@@ -529,7 +661,7 @@ static void twab_loadGlobalEmotes(void) {
     NSString *ffzURL      = twab_urlWithProxy(@"https://api.betterttv.net/3/cached/frankerfacez/emotes/global");
     NSString *ffzFallback = twab_urlWithProxy(@"https://api.frankerfacez.com/v1/set/global");
 
-    twab_load7TVSet(sevenTVURL, nil);
+    twab_load7TVSet(sevenTVURL, nil, nil);
     twab_loadBTTVGlobal(bttvURL);
     
     twab_loadFFZSet(ffzURL, nil, ^(BOOL success) {
@@ -538,6 +670,49 @@ static void twab_loadGlobalEmotes(void) {
         }
     });
 }
+
+static void twab_fetchNetworkEmotesForRoom(NSString *room, void (^completion)(void)) {
+    if (!room.length) {
+        if (completion) completion();
+        return;
+    }
+
+    dispatch_group_t group = dispatch_group_create();
+
+    NSString *sevenTVURL  = twab_urlWithProxy([NSString stringWithFormat:@"https://7tv.io/v3/users/twitch/%@", room]);
+    NSString *bttvURL     = twab_urlWithProxy([NSString stringWithFormat:@"https://api.betterttv.net/3/cached/users/twitch/%@", room]);
+    NSString *ffzURL      = twab_urlWithProxy([NSString stringWithFormat:@"https://api.betterttv.net/3/cached/frankerfacez/users/twitch/%@", room]);
+    NSString *ffzFallback = twab_urlWithProxy([NSString stringWithFormat:@"https://api.frankerfacez.com/v1/room/id/%@", room]);
+
+    // 7TV
+    dispatch_group_enter(group);
+    twab_load7TVSet(sevenTVURL, room, ^{
+        dispatch_group_leave(group);
+    });
+
+    // BTTV
+    dispatch_group_enter(group);
+    twab_loadBTTVChannel(room, bttvURL, ^{
+        dispatch_group_leave(group);
+    });
+
+    // FFZ (bttv cache -> ffz)
+    dispatch_group_enter(group);
+    twab_loadFFZSet(ffzURL, room, ^(BOOL success) {
+        if (!success) {
+            twab_loadFFZSet(ffzFallback, room, ^(BOOL fallbackSuccess) {
+                dispatch_group_leave(group);
+            });
+        } else {
+            dispatch_group_leave(group);
+        }
+    });
+
+    dispatch_group_notify(group, twab_emoteQueue(), ^{
+        if (completion) completion();
+    });
+}
+
 // Fetch channel-specific emote sets for a given Twitch room id. Fully async —
 // never blocks the WebSocket thread, even on the seen-room check. Touches
 // the LRU and may evict the oldest channel(s) past the cap.
@@ -547,72 +722,33 @@ static void twab_loadChannelEmotes(NSString *roomId) {
     NSString *room = [roomId copy];
 
     dispatch_barrier_async(twab_emoteQueue(), ^{
-        NSMutableArray *lru = twab_lruRooms();
+        NSMutableDictionary *storage = twab_roomEmotesStorage();
 
-        if ([twab_loadedRooms() containsObject:room]) {
-            [lru removeObject:room];
-            [lru addObject:room];
+        if (storage[room] != nil) {
+            twab_touchRoomInLRU(room);
             return;
         }
 
-        [twab_loadedRooms() addObject:room];
-        [lru addObject:room];
-
+        storage[room] = [NSMutableDictionary dictionary];
+        twab_touchRoomInLRU(room);
+        
         os_log(OS_LOG_DEFAULT, "[TWAB-Emote] loading channel room=%{public}@", room);
 
-        NSMutableDictionary *storage = twab_roomEmotesStorage();
         BOOL hasCache = twab_loadRoomCacheSync(room);
-        NSDictionary *cachedSnapshot = nil;
+        // NSDictionary *cachedSnapshot = nil;
         
         if (hasCache) {
-            cachedSnapshot = [storage[room] copy];
-            os_log(OS_LOG_DEFAULT, "[TWAB-Emote] emote set loaded from cache for room=%{public}@", room);
+            os_log(OS_LOG_DEFAULT, "[TWAB-Emote] emote set loaded from cache, room=%{public}@", room);
+            dispatch_async(twab_emoteQueue(), ^{
+                twab_syncAndVerifyEmoteCache(roomId);
+            });
+        
         } else {
-            os_log(OS_LOG_DEFAULT, "[TWAB-Emote] emote set for room=%{public}@ not found in cache", room);
+            twab_fetchNetworkEmotesForRoom(room, ^{
+                twab_saveRoomCache(room);
+                os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Network fetch finished, saved initial cache for room=%{public}@", room);
+            });
         }
-
-        NSString *sevenTVURL = twab_urlWithProxy([NSString stringWithFormat:@"https://7tv.io/v3/users/twitch/%@", room]);
-        NSString *bttvURL    = twab_urlWithProxy([NSString stringWithFormat:@"https://api.betterttv.net/3/cached/users/twitch/%@", room]);
-        
-        NSString *ffzURL      = twab_urlWithProxy([NSString stringWithFormat:@"https://api.betterttv.net/3/cached/frankerfacez/users/twitch/%@", room]);
-        NSString *ffzFallback = twab_urlWithProxy([NSString stringWithFormat:@"https://api.frankerfacez.com/v1/room/id/%@", room]);
-
-        twab_load7TVSet(sevenTVURL, room);
-        twab_loadBTTVChannel(room, bttvURL);
-        
-        twab_loadFFZSet(ffzURL, room, ^(BOOL success) {
-            if (!success) {
-                twab_loadFFZSet(ffzFallback, room, nil);
-            }
-        });
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), twab_emoteQueue(), ^{
-            if (!cachedSnapshot) {
-                twab_saveRoomCache(room);
-                os_log(OS_LOG_DEFAULT, "[TWAB-Emote] No cache existed, saved new cache for room=%{public}@", room);
-                return;
-            }
-
-            // Data from cache
-            NSMutableDictionary *oldFingerprint = [NSMutableDictionary dictionary];
-            [cachedSnapshot enumerateKeysAndObjectsUsingBlock:^(NSString *word, NSDictionary *entry, BOOL *stop) {
-                if (entry[@"id"]) oldFingerprint[word] = entry[@"id"];
-            }];
-            
-            // Data from providers
-            NSDictionary *currentWords = storage[room];
-            NSMutableDictionary *newFingerprint = [NSMutableDictionary dictionary];
-            [currentWords enumerateKeysAndObjectsUsingBlock:^(NSString *word, NSDictionary *entry, BOOL *stop) {
-                if (entry[@"id"]) newFingerprint[word] = entry[@"id"];
-            }];
-
-            if (![oldFingerprint isEqualToDictionary:newFingerprint]) {
-                twab_saveRoomCache(room);
-                os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Emotes changed (word/id mismatch), saved new cache for room=%{public}@", room);
-            } else {
-                os_log(OS_LOG_DEFAULT, "[TWAB-Emote] Emotes are identical, skipping disk write for room=%{public}@", room);
-            }
-        });
     });
 }
 
@@ -624,11 +760,8 @@ static void twab_loadChannelEmotes(NSString *roomId) {
 // all mutation happens under the emote queue's barrier.
 void twab_reloadEmotes(void) {
     dispatch_barrier_async(twab_emoteQueue(), ^{
-        [twab_byWord() removeAllObjects];
         [twab_byFakeId() removeAllObjects];
-        [twab_loadedRooms() removeAllObjects];
         [twab_lruRooms() removeAllObjects];
-        [twab_roomFakeIds() removeAllObjects];
         // os_log(OS_LOG_DEFAULT, "[TWAB-Emote] registry cleared by user reload");
     });
     // Re-fetch globals off the barrier — twab_loadGlobalEmotes only kicks off
@@ -687,9 +820,14 @@ static NSURL *twab_computeEmoteCDNURL(NSString *provider, NSString *realId, BOOL
 
 static NSURL *twab_rewriteEmoteURL(NSURL *url) {
     NSString *s = url.absoluteString;
-    if (!s || ![s containsString:@"emoticons/v2/"]) return nil;
-    os_log(OS_LOG_DEFAULT, "[TWAB-emoticons/v2/] url=%{public}@", url);
-    
+    // Autocomplete fetches emoticons from 'emoticons/v1/' so rewriting it too
+    if (!s || (![s containsString:@"emoticons/v2/"] && ![s containsString:@"emoticons/v1/"])) return nil;
+
+    /*
+        https://static-cdn.jtvnw.net/emoticons/v1/{ID}/2.0
+        https://static-cdn.jtvnw.net/emoticons/v2/{ID}/default/dark/2.0
+    */
+
     NSArray<NSString *> *parts = url.pathComponents;
     if (parts.count < 4) return nil;
 
@@ -736,8 +874,12 @@ static NSURL *twab_rewriteEmoteURL(NSURL *url) {
 static NSDictionary *twab_buildEmoteSet(NSString *setId, NSString *roomKey) {
     if (!roomKey) return nil;
     
-    NSDictionary *roomStorage = twab_roomEmotesStorage();
-    NSDictionary *roomWords = roomStorage[roomKey];
+    __block NSDictionary *roomWords = nil;
+    dispatch_sync(twab_emoteQueue(), ^{
+        NSDictionary *roomStorage = twab_roomEmotesStorage();
+        roomWords = [roomStorage[roomKey] copy];
+    });
+    
     if (!roomWords || roomWords.count == 0) return nil;
     
     NSMutableArray *emotes = [NSMutableArray arrayWithCapacity:roomWords.count];
@@ -794,18 +936,21 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
     if (!opName) return dict;
 
     if ([opName isEqualToString:@"ChannelEmotes"]) {
+        NSString *roomId = [currentActiveRoomId copy];
         NSDictionary *set = twab_buildEmoteSet(
-            [NSString stringWithFormat:@"twab_local_set_%@", currentActiveRoomId],
-            currentActiveRoomId
+            [NSString stringWithFormat:@"twab_local_set_%@", roomId],
+            roomId
         );
         if (!set) return dict;
         
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote-RES-INJECT] Injecting into ChannelEmotes for room=%@", currentActiveRoomId);
+        os_log(OS_LOG_DEFAULT, "[TWAB-Emote-RES-INJECT] Injecting into ChannelEmotes for room=%@", roomId);
         return twab_appendObjectToPath(dict, @[ @"data", @"user", @"channel", @"localEmoteSets" ], set);
     }
     
     if ([opName isEqualToString:@"CurrentUserEmotes"]) {
-        NSDictionary *set = twab_buildEmoteSet(@"twab_global_custom_set", @"__global__");
+        NSString *globalRoomId = @"__global__";
+        NSDictionary *set = twab_buildEmoteSet(@"twab_global_custom_set", globalRoomId);
+        
         if (!set) return dict;
         
         os_log(OS_LOG_DEFAULT, "[TWAB-Emote-RES-INJECT] Injecting into CurrentUserEmotes (global)");
@@ -891,19 +1036,19 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
     // "/animated/" in the path) vs static emotes (likely "/static/"). If
     // Twitch's renderer keys animation off the URL path, we can route
     // our synthetic IDs through the same scheme.
-    NSString *_path = request.URL.path;
-    if (_path && [_path containsString:@"emoticons/v2/"]) {
-        static NSMutableSet<NSString *> *seenEmoteURLs;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{ seenEmoteURLs = [NSMutableSet set]; });
-        NSString *urlString = request.URL.absoluteString;
-        @synchronized (seenEmoteURLs) {
-            if (urlString && ![seenEmoteURLs containsObject:urlString]) {
-                [seenEmoteURLs addObject:urlString];
-                // os_log(OS_LOG_DEFAULT, "[TWAB-EmoteURL] %{public}@", urlString);
-            }
-        }
-    }
+    // NSString *_path = request.URL.path;
+    // if (_path && [_path containsString:@"emoticons/v2/"]) {
+    //     static NSMutableSet<NSString *> *seenEmoteURLs;
+    //     static dispatch_once_t once;
+    //     dispatch_once(&once, ^{ seenEmoteURLs = [NSMutableSet set]; });
+    //     NSString *urlString = request.URL.absoluteString;
+    //     @synchronized (seenEmoteURLs) {
+    //         if (urlString && ![seenEmoteURLs containsObject:urlString]) {
+    //             [seenEmoteURLs addObject:urlString];
+    //             // os_log(OS_LOG_DEFAULT, "[TWAB-EmoteURL] %{public}@", urlString);
+    //         }
+    //     }
+    // }
 
     BOOL adBlockOn = [tweakDefaults boolForKey:TWABKeyAdBlockEnabled];
     BOOL emotesOn = [tweakDefaults boolForKey:TWABKeyEmotesEnabled];
@@ -1113,7 +1258,7 @@ static BOOL twab_isMediaText(NSString *text) {
     static NSRegularExpression *mediaRegex = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-    NSString *pattern = @"https?://\\S*?(?:\\.(?:jpg|jpeg|png|gif|webp|gifv)|7tv\\.app/emotes/|kappa\\.lol/|kappalol\\.fun/|imgur\\.com/|giphy\\.com/)";
+    NSString *pattern = @"https?://\\S*?(?:\\.(?:jpg|jpeg|png|gif|webp)|7tv\\.app/emotes/|kappa\\.lol/|kappalol\\.fun/|imgur\\.com/|giphy\\.com/)";
         mediaRegex = [NSRegularExpression regularExpressionWithPattern:pattern
                                                                 options:NSRegularExpressionCaseInsensitive
                                                                   error:nil];
@@ -1783,5 +1928,6 @@ static void findAndSetImage(UIImage *image, UIView *view) {
     // are set in Tweak.x's %ctor, NOT here — Logos doesn't guarantee
     // inter-file ctor ordering and tweakDefaults may be nil at this
     // point, making any setBool: silently fail.
+    CleanupEmoteCache();
     twab_loadGlobalEmotes();
 }
