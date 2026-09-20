@@ -3,7 +3,7 @@
 // Architecture:
 //   1. Hook NSURLSessionWebSocketTask.receiveMessageWithCompletionHandler:
 //      For each incoming IRC frame, parse the message body for words in our
-//      emote map and inject synthetic numeric emote IDs into the `emotes=`
+//      emote map and inject synthetic emote IDs into the `emotes=`
 //      tag. Twitch's KMP parser sees these as native emote ranges and
 //      produces EmoteTokens.
 //
@@ -23,6 +23,18 @@
 //   • Animated emotes render as a static first frame. Animation in this
 //     Twitch build is server-gated for the account; no client-side hook
 //     reaches the decision (verified via extensive ObjC swizzle attempts).
+
+// Since "ChannelEmotes" gql response does not contain
+// room-id we don't know which emote set needs to be injected
+// So for now there is two implemented ways to solve that using NSURLSession hook:
+// - store room-id in global var for each "ChannelEmotes" query
+// - ask gql to include room-id in response 
+// 
+// First approach works well but actually it's a race condition
+// Second approach requires replacing native persisted query
+// with raw one. It won't work if Twitch changes the response schema
+// By default using second approach
+#define TWAB_USE_RAW_GQL_QUERY 1
 
 #import <Foundation/Foundation.h>
 #import <os/log.h>
@@ -912,7 +924,22 @@ static NSDictionary *twab_appendObjectToPath(NSDictionary *dict, NSArray<NSStrin
     if (keyPath.count == 1) {
         id existing = current[key];
         NSMutableArray *array = [existing isKindOfClass:[NSArray class]] ? [existing mutableCopy] : [NSMutableArray array];
-        [array addObject:newObject];
+
+        // Check if emote set is unique
+        NSString *newSetId = [newObject isKindOfClass:[NSDictionary class]] ? newObject[@"id"] : nil;
+        BOOL alreadyExists = NO;
+        if (newSetId.length > 0) {
+            for (id item in array) {
+                if ([item isKindOfClass:[NSDictionary class]] && [item[@"id"] isEqualToString:newSetId]) {
+                    alreadyExists = YES;
+                    break;
+                }
+            }
+        }
+        if (!alreadyExists) {
+            [array addObject:newObject];
+        }
+
         current[key] = array;
         return current;
     }
@@ -936,14 +963,18 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
     if (!opName) return dict;
 
     if ([opName isEqualToString:@"ChannelEmotes"]) {
+#if TWAB_USE_RAW_GQL_QUERY
+        NSString *roomId = dict[@"data"][@"user"][@"id"];
+#else        
         NSString *roomId = [currentActiveRoomId copy];
+#endif
         NSDictionary *set = twab_buildEmoteSet(
             [NSString stringWithFormat:@"twab_local_set_%@", roomId],
             roomId
         );
         if (!set) return dict;
         
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote-RES-INJECT] Injecting into ChannelEmotes for room=%@", roomId);
+        os_log(OS_LOG_DEFAULT, "[TWAB-EmoteGQL-RES-INJECT] Injecting into ChannelEmotes for room=%{public}@", roomId);
         return twab_appendObjectToPath(dict, @[ @"data", @"user", @"channel", @"localEmoteSets" ], set);
     }
     
@@ -953,7 +984,7 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
         
         if (!set) return dict;
         
-        os_log(OS_LOG_DEFAULT, "[TWAB-Emote-RES-INJECT] Injecting into CurrentUserEmotes (global)");
+        os_log(OS_LOG_DEFAULT, "[TWAB-EmoteGQL-RES-INJECT] Injecting into CurrentUserEmotes (global)");
         return twab_appendObjectToPath(dict, @[ @"data", @"currentUser", @"emoteSets" ], set);
     }
 
@@ -1059,24 +1090,83 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
         NSData *body = request.HTTPBody;
         if (body) {
             NSError *jsonError = nil;
+
+#if TWAB_USE_RAW_GQL_QUERY
+            id jsonObj = [NSJSONSerialization JSONObjectWithData:body options:NSJSONReadingMutableContainers error:&jsonError];
+#else
             id jsonObj = [NSJSONSerialization JSONObjectWithData:body options:0 error:&jsonError];
+#endif
+
             if (!jsonError && jsonObj) {
-                NSArray *requests = [jsonObj isKindOfClass:[NSArray class]] ? jsonObj : @[jsonObj];
-        
-                for (NSDictionary *req in requests) {
-                    if (![req isKindOfClass:[NSDictionary class]]) continue;
-        
+                BOOL isArray = [jsonObj isKindOfClass:[NSArray class]];
+
+#if TWAB_USE_RAW_GQL_QUERY
+                NSMutableArray *requests = isArray ? (NSMutableArray *)jsonObj : [NSMutableArray arrayWithObject:jsonObj];
+                BOOL wasModified = NO;
+#else
+                NSArray *requests = isArray ? jsonObj : @[jsonObj];
+#endif
+
+                for (NSUInteger i = 0; i < requests.count; i++) {
+                    id item = requests[i];
+                    if (![item isKindOfClass:[NSDictionary class]]) continue;
+
+#if TWAB_USE_RAW_GQL_QUERY
+                    NSMutableDictionary *req = (NSMutableDictionary *)item;
+#else
+                    NSDictionary *req = (NSDictionary *)item;
+#endif
+
                     NSString *opName = req[@"operationName"];
                     NSDictionary *vars = req[@"variables"];
                     if (![vars isKindOfClass:[NSDictionary class]]) continue;
-        
+
                     if ([opName isEqualToString:@"ChannelEmotes"]) {
                         NSString *chID = vars[@"channelID"];
                         if (chID.length && ![currentActiveRoomId isEqualToString:chID]) {
                             currentActiveRoomId = [chID copy];
-                            os_log(OS_LOG_DEFAULT, "[TWAB-Emote-request] Captured active roomID: %{public}@", currentActiveRoomId);
+                            os_log(OS_LOG_DEFAULT, "[TWAB-EmoteGQL-request] Captured active roomID: %{public}@", currentActiveRoomId);
                             twab_loadChannelEmotes(currentActiveRoomId);
                         }
+
+#if TWAB_USE_RAW_GQL_QUERY
+                        NSMutableDictionary *ext = [req[@"extensions"] mutableCopy];
+                        if (!ext) ext = [NSMutableDictionary dictionary];
+                        
+                        [ext removeObjectForKey:@"persistedQuery"];
+                        req[@"extensions"] = ext;
+
+                        req[@"query"] = 
+                            @"query ChannelEmotes($channelID: ID!) { "
+                            @"user(id: $channelID) { "
+                                @"__typename "
+                                @"id "
+                                @"subscriptionProducts { "
+                                    @"__typename "
+                                    @"tier "
+                                    @"owner { __typename userID: id name: login displayName smallProfileImageURL: profileImageURL(width: 70) } "
+                                    @"emoteGroups { "
+                                        @"__typename "
+                                        @"id "
+                                        @"owner { __typename userID: id name: login displayName smallProfileImageURL: profileImageURL(width: 70) } "
+                                        @"emotes { __typename id token state assetType modifiers { __typename id: code } } "
+                                    @"} "
+                                @"}"
+                                @"channel { "
+                                    @"__typename "
+                                    @"localEmoteSets { "
+                                        @"__typename "
+                                        @"id "
+                                        @"owner { __typename userID: id name: login displayName smallProfileImageURL: profileImageURL(width: 70) } "
+                                        @"emotes { __typename id token state assetType modifiers { __typename id: code } } "
+                                    @"} "
+                                @"}"
+                            @"}"
+                            @"}";
+
+                        wasModified = YES;
+                        os_log(OS_LOG_DEFAULT, "[TWAB-EmoteGQL-request] Replaced persistedQuery with raw query for ChannelEmotes");
+#endif
                     } 
                     else if ([opName isEqualToString:@"EmoteCard"]) {
                         NSString *emoteID = vars[@"emoteID"];
@@ -1088,6 +1178,19 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
                         }
                     }
                 }
+
+#if TWAB_USE_RAW_GQL_QUERY
+                if (wasModified) {
+                    id finalJson = isArray ? requests : requests.firstObject;
+                    NSData *newBody = [NSJSONSerialization dataWithJSONObject:finalJson options:0 error:nil];
+                    
+                    if (newBody) {
+                        NSMutableURLRequest *mutableRequest = [request mutableCopy];
+                        mutableRequest.HTTPBody = newBody;
+                        return %orig(mutableRequest);
+                    }
+                }
+#endif
             }
         }
     }
