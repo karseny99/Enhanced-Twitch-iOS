@@ -61,11 +61,14 @@ extern BOOL twab_isExternalPlayback(void);  // Cast/AirPlay — skip proxy rewri
 
 extern NSUserDefaults *tweakDefaults;
 
+@class TWABAutocompleteContext;
+extern TWABAutocompleteContext *activeContext;
+
 // ─── Emote registry ─────────────────────────────────────────────────────────
 
 static void twab_fetchNetworkEmotesForRoom(NSString *room, void (^completion)(void));
 
-static NSString *const TWAB_GLOBAL_ROOM = @"__global__";
+NSString *const TWAB_GLOBAL_ROOM = @"__global__";
 static const NSUInteger kMaxCachedRooms = 10;
 
 static NSString *twab_lastRequestedEmoteID = nil;
@@ -77,7 +80,7 @@ static __attribute__((constructor)) void twab_emoteCardInit() {
     twab_emoteLock = [[NSLock alloc] init];
 }
 
-static dispatch_queue_t twab_emoteQueue(void) {
+dispatch_queue_t twab_emoteQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -87,7 +90,7 @@ static dispatch_queue_t twab_emoteQueue(void) {
     return q;
 }
 
-static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *twab_roomEmotesStorage(void) {
+NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *twab_roomEmotesStorage(void) {
     static NSMutableDictionary *storage = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -110,7 +113,7 @@ static NSMutableArray<NSString *> *twab_lruRooms(void) {
     return a;
 }
 
-static void twab_touchRoomInLRU(NSString *roomId) {
+void twab_touchRoomInLRU(NSString *roomId) {
     if (!roomId.length || [roomId isEqualToString:TWAB_GLOBAL_ROOM]) return;
     
     NSMutableArray *lru = twab_lruRooms();
@@ -728,7 +731,7 @@ static void twab_fetchNetworkEmotesForRoom(NSString *room, void (^completion)(vo
 // Fetch channel-specific emote sets for a given Twitch room id. Fully async —
 // never blocks the WebSocket thread, even on the seen-room check. Touches
 // the LRU and may evict the oldest channel(s) past the cap.
-static void twab_loadChannelEmotes(NSString *roomId) {
+void twab_loadChannelEmotes(NSString *roomId) {
     if (!roomId.length) return;
 
     NSString *room = [roomId copy];
@@ -771,6 +774,10 @@ static void twab_loadChannelEmotes(NSString *roomId) {
 // the settings "Reload Emotes" action can call it. Safe from any thread —
 // all mutation happens under the emote queue's barrier.
 void twab_reloadEmotes(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        activeContext = nil;
+    });
+
     dispatch_barrier_async(twab_emoteQueue(), ^{
         [twab_byFakeId() removeAllObjects];
         [twab_lruRooms() removeAllObjects];
@@ -805,12 +812,12 @@ void twab_reloadEmotes(void) {
 //
 // FFZ: animated emotes live at /animated/<scale>.gif; static at /<scale>
 // (no extension). The flag drives the path.
-static NSURL *twab_computeEmoteCDNURL(NSString *provider, NSString *realId, BOOL animated, NSInteger requestedScale) {
+NSURL *twab_computeEmoteCDNURL(NSString *provider, NSString *realId, BOOL animated, NSInteger requestedScale) {
     NSString *baseCDN = nil;
     
     if ([provider isEqualToString:@"7tv"]) {
         NSInteger scale = (requestedScale >= 1 && requestedScale <= 4) ? requestedScale : 1;
-        NSString *ext = animated ? @"gif" : @"png";
+        NSString *ext = animated ? @"gif" : @"webp";
         baseCDN = [NSString stringWithFormat:@"https://cdn.7tv.app/emote/%@/%ldx.%@", realId, (long)scale, ext];
     }
     else if ([provider isEqualToString:@"bttv"]) {
@@ -979,8 +986,7 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
     }
     
     if ([opName isEqualToString:@"CurrentUserEmotes"]) {
-        NSString *globalRoomId = @"__global__";
-        NSDictionary *set = twab_buildEmoteSet(@"twab_global_custom_set", globalRoomId);
+        NSDictionary *set = twab_buildEmoteSet(@"twab_global_custom_set", TWAB_GLOBAL_ROOM);
         
         if (!set) return dict;
         
@@ -1809,8 +1815,8 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
         for (NSString *line in lines) {
             // twab_observeIRCLine(line);  
             
+            // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] frame: %{public}@", line);
             if ([line containsString:@"CLEARMSG"]) {
-                // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] DETECTED CLEARMSG frame: %{public}@", line);
                 
                 NSString *deletedText = nil;
                 NSRange clearmsgRange = [line rangeOfString:@" CLEARMSG "];
