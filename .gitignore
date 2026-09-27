@@ -5,3 +5,8 @@ packages/
 Resources
 CHANGELOG.technical.md
 mobile_env
+*.log
+*.txt
+*.json
+*.jsonl
+libs/
