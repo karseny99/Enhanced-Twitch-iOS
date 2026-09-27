@@ -1333,6 +1333,31 @@ static NSString *twab_extractTag(NSString *tagsPart, NSString *key) {
     return [tagsPart substringWithRange:NSMakeRange(start, end - start)];
 }
 
+static NSString *twab_removeTag(NSString *tags, NSString *key) {
+    if (!tags.length || ![tags containsString:key]) return tags;
+
+    NSArray<NSString *> *components = [tags componentsSeparatedByString:@";"];
+    NSMutableArray<NSString *> *filtered = [NSMutableArray arrayWithCapacity:components.count];
+
+    NSString *prefix = [key stringByAppendingString:@"="];        // @"flags="
+    NSString *atPrefix = [@"@" stringByAppendingString:prefix];  // @"@flags="
+
+    for (NSString *comp in components) {
+        if ([comp hasPrefix:prefix] || [comp hasPrefix:atPrefix]) {
+            continue;
+        }
+        [filtered addObject:comp];
+    }
+
+    NSString *result = [filtered componentsJoinedByString:@";"];
+
+    if ([tags hasPrefix:@"@"] && ![result hasPrefix:@"@"] && result.length > 0) {
+        result = [@"@" stringByAppendingString:result];
+    }
+
+    return result;
+}
+
 // Count grapheme clusters over a range. Close enough to Unicode code points
 // for normal chat content (emoji ZWJ sequences differ, but those are rare
 // in chat text and Twitch's parser is grapheme-cluster oriented anyway).
@@ -1661,7 +1686,9 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
 
     NSRange tagsEnd = [line rangeOfString:@" :"];
     if (tagsEnd.location == NSNotFound) return nil;
-    NSMutableString *tagsPart = [[line substringToIndex:tagsEnd.location] mutableCopy];
+
+    NSString *rawTags = [line substringToIndex:tagsEnd.location];
+    NSMutableString *tagsPart = [twab_removeTag(rawTags, @"flags") mutableCopy];    
     
     NSString *middlePart = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
     
@@ -1670,9 +1697,6 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
         NSString *mediaUrl = twab_processGifLine(rawText, linePrefix, tagsPart, middlePart);
         if(mediaUrl) return mediaUrl;
     }
-
-    NSRegularExpression *flagsRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:^|;)flags=[^;]*;?" options:0 error:nil];
-    [flagsRegex replaceMatchesInString:tagsPart options:0 range:NSMakeRange(0, tagsPart.length) withTemplate:@""];
 
     NSString *roomId = twab_extractTag(tagsPart, @"room-id");
     if (roomId.length) twab_loadChannelEmotes(roomId);
