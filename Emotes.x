@@ -154,6 +154,26 @@ static NSString *twab_makeFakeId(NSString *provider, NSString *realId, NSString*
     return [NSString stringWithFormat:@"emotesv2_%@_%@_%@", provider, realId, roomId];
 }
 
+static BOOL twab_parseFakeEmoteID(NSString *fullId,
+                                  NSString **outProvider,
+                                  NSString **outEmoteId,
+                                  NSString **outChannelId) {
+    if (![fullId hasPrefix:@"emotesv2_"]) return NO;
+
+    NSArray<NSString *> *parts = [fullId componentsSeparatedByString:@"_"];
+    if (parts.count < 4) return NO;
+
+    if (outProvider)  *outProvider = parts[1];
+    if (outEmoteId)   *outEmoteId = parts[2];
+
+    if (outChannelId) {
+        *outChannelId = [[parts subarrayWithRange:NSMakeRange(3, parts.count - 3)]
+                         componentsJoinedByString:@"_"];
+    }
+
+    return YES;
+}
+
 // Register an emote word -> (provider, realId, animated, room). Allocates a
 // synthetic id and updates all indexes atomically.
 // `room` of nil means "global" — never evicted. 
@@ -224,6 +244,39 @@ static NSDictionary *twab_entryForFakeId(NSString *fakeId) {
         result = twab_byFakeId()[fakeId];
     });
     return result;
+}
+
+// ─── ChannelName registry ───────────────────────────────────────────────────
+
+static NSMutableDictionary<NSString *, NSString *> *twab_channelNames = nil;
+
+static void twab_cacheChannelName(NSString *channelId, NSString *displayName) {
+    if (!channelId || !displayName) return;
+    dispatch_sync(twab_emoteQueue(), ^{
+        /**
+         * Prevent unlimited growth 
+         * 
+         * actually it will work badly 
+         * because twitch caches 'UserIdentity' response
+         * so likely there won't be secondary query 
+         * and cache will be empty
+         * 
+         * but whaaaaateeeeever 
+         */
+        if (twab_channelNames.count > 1000) {
+            [twab_channelNames removeAllObjects];
+        }
+        twab_channelNames[channelId] = displayName;
+    });
+}
+
+static NSString *twab_getChannelName(NSString *channelId) {
+    if (!channelId || [channelId isEqualToString:TWAB_GLOBAL_ROOM]) return @"Global";
+    __block NSString *name = nil;
+    dispatch_sync(twab_emoteQueue(), ^{
+        name = twab_channelNames[channelId];
+    });
+    return name ?: channelId;
 }
 
 // ─── Emote loaders ──────────────────────────────────────────────────────────
@@ -969,6 +1022,17 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
     NSString *opName = dict[@"extensions"][@"operationName"];
     if (!opName) return dict;
 
+    if ([opName isEqualToString:@"UserIdentity"]) {
+        NSDictionary *userObj = dict[@"data"][@"user"];
+        if ([userObj isKindOfClass:[NSDictionary class]]) {
+            NSString *uId = userObj[@"userID"];
+            NSString *dName = userObj[@"displayName"];
+            twab_cacheChannelName(uId, dName);
+            os_log(OS_LOG_DEFAULT, "[TWAB-ChannelName] Got identity userId=%{public}@ channelName=%{public}@", uId, dName);
+        }
+        return dict;
+    }
+
     if ([opName isEqualToString:@"ChannelEmotes"]) {
 #if TWAB_USE_RAW_GQL_QUERY
         NSString *roomId = dict[@"data"][@"user"][@"id"];
@@ -992,6 +1056,60 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
         
         os_log(OS_LOG_DEFAULT, "[TWAB-EmoteGQL-RES-INJECT] Injecting into CurrentUserEmotes (global)");
         return twab_appendObjectToPath(dict, @[ @"data", @"currentUser", @"emoteSets" ], set);
+    }
+
+    if ([opName isEqualToString:@"EmoteCard"]) {
+        id emoteObj = dict[@"data"][@"emote"];
+        
+        // skip if EmoteCard belongs to native emote
+        if (emoteObj != [NSNull null] && emoteObj != nil) {
+            return dict;
+        }
+
+        NSString *fakeId = [twab_lastRequestedEmoteID copy];
+        if (!fakeId) return dict;
+
+        NSString *provider = nil;
+        NSString *emoteId = nil;
+        NSString *channelId = nil;
+
+        if (!twab_parseFakeEmoteID(fakeId, &provider, &emoteId, &channelId)) {
+            return dict;
+        }
+
+        NSString *channelName = twab_getChannelName(channelId);
+        NSDictionary *entry = twab_entryForFakeId(fakeId);
+        if(!entry) return dict;
+        NSString *token = [NSString stringWithFormat:@"%@ (%@)", entry[@"word"], provider];;
+
+        os_log(OS_LOG_DEFAULT, "[TWAB-EmoteCardGQL-RES-INJECT] Injecting EmoteCard for fakeId=%{public}@ (%{public}@)", fakeId, channelName);
+
+        return @{
+            @"data": @{
+                @"emote": @{
+                    @"__typename": @"Emote",
+                    @"id": fakeId,
+                    @"token": token,
+                    @"type": [channelId isEqualToString:TWAB_GLOBAL_ROOM] ? @"GLOBALS" : @"FOLLOWER",
+                    @"subscriptionProduct": [NSNull null],
+                    @"bitsBadgeTierSummary": [NSNull null],
+                    @"setID": @"0",
+                    @"owner": @{
+                        @"__typename": @"User",
+                        @"channel": @{
+                            @"localEmoteSets": [NSNull null],
+                            @"__typename": @"Channel"
+                        },
+                        @"stream": [NSNull null],
+                        @"userID": channelId ?: @"0",
+                        @"name": channelName,
+                        @"displayName": channelName,
+                        @"subscriptionProducts": [NSNull null]
+                    }
+                }
+            },
+            @"extensions": dict[@"extensions"]
+        };
     }
 
     return dict;
@@ -1974,60 +2092,6 @@ static void findAndSetImage(UIImage *image, UIView *view) {
     }
 }
 
-%hook UILabel
-
-- (void)setText:(NSString *)text {
-    if (text) {
-        if ([text containsString:@"Please try again"] || [text containsString:@"try again"]) {
-            text = @"";
-            self.hidden = YES;
-        }
-    }
-
-    if (text && [text containsString:@"Unable to load"]) {
-        [twab_emoteLock lock];
-        NSString *targetID = twab_lastRequestedEmoteID;
-        [twab_emoteLock unlock];
-        
-        if (targetID) {
-            NSDictionary *entry = twab_entryForFakeId(targetID);
-            
-            NSString *providerRaw = entry[@"provider"] ?: @"7tv";
-            NSString *provider = [providerRaw uppercaseString];
-            NSString *realId = entry[@"id"];
-            NSNumber *animBox = entry[@"animated"];
-            BOOL animated = [animBox isKindOfClass:NSNumber.class] && [animBox boolValue];
-            
-            NSURL *emoteURL = twab_computeEmoteCDNURL(providerRaw, realId, animated, 4); 
-            NSString *emoteName = entry[@"word"] ?: @"Emote";
-            
-            text = [NSString stringWithFormat:@"%@ [%@]", emoteName, provider];
-            
-            UIView *parent = self.superview;
-            while (parent && ![parent isKindOfClass:NSClassFromString(@"UIView")]) {
-                parent = parent.superview;
-            }
-            
-            if (parent && emoteURL) {
-                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                    NSData *imgData = [NSData dataWithContentsOfURL:emoteURL];
-                    if (imgData) {
-                        UIImage *emoteImage = twab_animatedImageFromData(imgData);
-                        
-                        if (emoteImage) {
-                            dispatch_async(dispatch_get_main_queue(), ^{
-                                findAndSetImage(emoteImage, parent);
-                            });
-                        }
-                    }
-                });
-            }
-        }
-    }
-    %orig(text);
-}
-%end
-
 %hook UICollectionViewCell
 
 - (void)prepareForReuse {
@@ -2063,4 +2127,6 @@ static void findAndSetImage(UIImage *image, UIView *view) {
     // point, making any setBool: silently fail.
     CleanupEmoteCache();
     twab_loadGlobalEmotes();
+    
+    twab_channelNames = [NSMutableDictionary dictionary];
 }
