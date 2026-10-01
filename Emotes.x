@@ -80,6 +80,8 @@ static __attribute__((constructor)) void twab_emoteCardInit() {
     twab_emoteLock = [[NSLock alloc] init];
 }
 
+static NSDictionary *GQLCachedHeaders = nil;
+
 dispatch_queue_t twab_emoteQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -1174,6 +1176,40 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
         return %orig(request);
     }
 
+    // Caching gql headers once 
+    // so we can make some gql queries by ourselves 
+    static dispatch_once_t onceToken;
+    if (request.URL && [request.URL.host containsString:@"gql.twitch.tv"]) {
+        NSDictionary *allHeaders = request.allHTTPHeaderFields;
+        NSString *auth = allHeaders[@"Authorization"] ?: allHeaders[@"authorization"];
+        if (auth.length > 0) {
+            dispatch_once(&onceToken, ^{
+                NSMutableDictionary *extracted = [NSMutableDictionary dictionary];
+                
+                extracted[@"Authorization"] = auth;
+                
+                NSString *clientId = allHeaders[@"Client-ID"] ?: allHeaders[@"client-id"] ?: allHeaders[@"Client-Id"];
+                if (clientId) extracted[@"Client-ID"] = clientId;
+                
+                NSString *deviceId = allHeaders[@"X-Device-Id"] ?: allHeaders[@"x-device-id"];
+                if (deviceId) extracted[@"X-Device-Id"] = deviceId;
+
+                NSString *sessionId = allHeaders[@"Client-Session-Id"] ?: allHeaders[@"client-session-id"];
+                if (sessionId) extracted[@"Client-Session-Id"] = sessionId;
+
+                NSString *ua = allHeaders[@"User-Agent"] ?: allHeaders[@"user-agent"];
+                if (ua) extracted[@"User-Agent"] = ua;
+
+                extracted[@"Content-Type"] = @"application/json";
+
+                GQLCachedHeaders = [extracted copy];
+                
+                os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Cached GQL headers once. Auth: %{public}@...", 
+                    [auth substringToIndex:MIN((NSUInteger)15, auth.length)]);
+            });
+        }
+    }
+
     // Targeted diagnostic only. Logging every URL through this hook
     // floods the system log past what Console.app / idevicesyslog can
     // keep up with under Twitch's request rate; the relevant
@@ -1427,6 +1463,165 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
 
     return %orig(request);
 }
+%end
+
+
+/**
+ * Twitch.ChatTranscriptView manages message swipe menu
+ * Code above appends button 'Copy & Send' in it. When pressed it calls 'copy' method
+ * which copies message content in pasteboard, then we extract text from it and call 'twab_sendMessageGQL'
+ * to send message via raw GQL query. There are also problems with channelId determination
+ * (just as in autocomplete), so we extract it from Twitch.ChannelChatViewController, 
+ * private ivar ChannelIdentityInfo (first 8 bytes is a channelId but with strange flag,
+ * second 8 bytes - clean channelId)
+ * 
+ * To make raw query we use cached headers (They were cached in '__NSURLSessionLocal')
+ */
+void twab_sendMessageGQL(NSString *channelId, NSString *textToSend) {
+    if (textToSend.length == 0) return;
+
+    NSDictionary *headers = GQLCachedHeaders;
+    if (!headers || (!headers[@"Authorization"] && !headers[@"authorization"])) {
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Error: No cached GQL headers or missing Authorization token!");
+        return;
+    }
+
+    NSURL *url = [NSURL URLWithString:@"https://gql.twitch.tv/gql"];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"POST";
+    [request setAllHTTPHeaderFields:headers];
+
+    NSString *nonce = [[NSUUID UUID] UUIDString];
+
+    NSDictionary *payload = @{
+        @"operationName": @"SendChatMessage",
+        @"extensions": @{
+            @"clientLibrary": @{
+                @"name": @"apollo-ios",
+                @"version": @"1.25.6"
+            },
+            @"persistedQuery": @{
+                @"version": @1,
+                @"sha256Hash": @"c442e23b9ec05ca77ea4bdf22aae9f7b2e7221e27d206a311de24e08c94973d5"
+            }
+        },
+        @"variables": @{
+            @"input": @{
+                @"channelID": channelId,
+                @"message": textToSend,
+                @"nonce": nonce
+            }
+        }
+    };
+
+    NSError *jsonError = nil;
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&jsonError];
+    if (jsonError || !jsonData) {
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] JSON Error: %{public}@", jsonError);
+        return;
+    }
+
+    request.HTTPBody = jsonData;
+
+    os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Sending GQL request for message: '%{public}@' (nonce: %{public}@)...", textToSend, nonce);
+
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) {
+            os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Network Error: %{public}@", error);
+            return;
+        }
+
+        NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+        NSString *responseString = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Response Status: %ld", (long)httpResponse.statusCode);
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Response Body: %{public}@", responseString ?: @"<empty>");
+    }];
+
+    [task resume];
+}
+
+static NSString *twab_ExtractChannelIdentityInfo(id chatVC) {
+    if (!chatVC) return nil;
+
+    unsigned int ivarCount = 0;
+    Ivar *ivars = class_copyIvarList([chatVC class], &ivarCount);
+    NSString *result = nil;
+
+    for (unsigned int i = 0; i < ivarCount; i++) {
+        const char *ivarNameChar = ivar_getName(ivars[i]);
+
+        if (ivarNameChar && strcmp(ivarNameChar, "channelIdentityInfo") == 0) {
+            ptrdiff_t offset = ivar_getOffset(ivars[i]);
+            uint8_t *structAddr = (uint8_t *)((uintptr_t)(__bridge void *)chatVC + offset);
+
+            uint64_t q1 = *(uint64_t *)(structAddr + 8);
+            
+            if (q1 > 0 && q1 < 1000000000000LL) {
+                result = [NSString stringWithFormat:@"%llu", q1];
+            }
+
+            break;
+        }
+    }
+
+    if (ivars) free(ivars);
+    return result;
+}
+
+static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
+    if (!cell) return;
+
+    UIResponder *responder = cell.superview;
+    Class targetClass = NSClassFromString(@"_TtC6Twitch25ChannelChatViewController");
+    while (responder && ![responder isKindOfClass:targetClass]) {
+        responder = responder.nextResponder;
+    }
+    UIViewController *chatVC = (UIViewController *)responder;
+    if (!chatVC) return;
+
+    NSString *channelId = twab_ExtractChannelIdentityInfo(chatVC);
+
+    if ([cell respondsToSelector:@selector(copy:)]) {
+        [cell copy:nil];
+    }
+    NSString *copiedText = [UIPasteboard generalPasteboard].string;
+
+    if (channelId && copiedText.length > 0) {
+        twab_sendMessageGQL(channelId, copiedText);
+    }
+}
+
+%hook _TtC6Twitch18ChatTranscriptView
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UISwipeActionsConfiguration *origConfig = %orig(tableView, indexPath);
+    
+    UIContextualAction *copySendAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+                                                                                  title:@"Copy & Send"
+                                                                                handler:^(UIContextualAction *action, __kindof UIView *sourceView, void (^completionHandler)(BOOL)) {
+        UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+        if (cell) twab_HandleCopyAndSendForCell(cell);
+        completionHandler(YES);
+    }];
+
+    copySendAction.backgroundColor = [UIColor colorWithRed:0.57 green:0.27 blue:1.00 alpha:1.00];
+    if (@available(iOS 13.0, *)) {
+        copySendAction.image = [UIImage systemImageNamed:@"paperplane.fill"];
+    }
+
+    NSMutableArray *actions = [NSMutableArray arrayWithObject:copySendAction];
+    if (origConfig && origConfig.actions.count > 0) {
+        [actions addObjectsFromArray:origConfig.actions];
+    }
+
+    UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:actions];
+    
+    // performsFirstActionWithFullSwipe: YES / NO
+    config.performsFirstActionWithFullSwipe = NO; 
+    return config;
+}
+
 %end
 
 // ─── IRC tag injection ──────────────────────────────────────────────────────
@@ -2002,94 +2197,6 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
     objc_setAssociatedObject(wrapped, &twab_handlerWrappedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return wrapped;
-}
-
-static void collectImageViews(UIView *view, NSMutableArray<UIImageView *> *array);
-static UIImage *twab_animatedImageFromData(NSData *data);
-static void findAndSetImage(UIImage *image, UIView *view);
-
-static UIImage *twab_animatedImageFromData(NSData *data) {
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-    if (!source) return [UIImage imageWithData:data];
-    
-    size_t count = CGImageSourceGetCount(source);
-    if (count <= 1) {
-        CFRelease(source);
-        return [UIImage imageWithData:data];
-    }
-    
-    NSMutableArray<UIImage *> *images = [NSMutableArray array];
-    NSTimeInterval totalDuration = 0;
-    
-    for (size_t i = 0; i < count; i++) {
-        CGImageRef cgImage = CGImageSourceCreateImageAtIndex(source, i, NULL);
-        if (cgImage) {
-            UIImage *image = [UIImage imageWithCGImage:cgImage];
-            [images addObject:image];
-            CGImageRelease(cgImage);
-            
-            NSDictionary *properties = (__bridge_transfer NSDictionary *)CGImageSourceCopyPropertiesAtIndex(source, i, NULL);
-            NSDictionary *gifProperties = properties[(NSString *)kCGImagePropertyGIFDictionary];
-            NSNumber *delayTime = gifProperties[(NSString *)kCGImagePropertyGIFDelayTime];
-            if (!delayTime) {
-                delayTime = gifProperties[(NSString *)kCGImagePropertyGIFUnclampedDelayTime];
-            }
-            totalDuration += delayTime ? [delayTime doubleValue] : 0.1;
-        }
-    }
-    CFRelease(source);
-    
-    if (images.count > 0) {
-        return [UIImage animatedImageWithImages:images duration:totalDuration > 0 ? totalDuration : (count * 0.1)];
-    }
-    
-    return [UIImage imageWithData:data];
-}
-
-static void collectImageViews(UIView *view, NSMutableArray<UIImageView *> *array) {
-    for (UIView *subview in view.subviews) {
-        if ([subview isKindOfClass:[UIImageView class]]) {
-            [array addObject:(UIImageView *)subview];
-        }
-        collectImageViews(subview, array);
-    }
-}
-
-static void findAndSetImage(UIImage *image, UIView *view) {
-    NSMutableArray<UIImageView *> *imageViews = [NSMutableArray array];
-    collectImageViews(view, imageViews);
-    
-    UIImageView *targetImageView = nil;
-    CGFloat maxArea = 0;
-    
-    for (UIImageView *imgView in imageViews) {
-        CGFloat area = imgView.bounds.size.width * imgView.bounds.size.height;
-        if (area > maxArea) {
-            maxArea = area;
-            targetImageView = imgView;
-        }
-    }
-    
-    if (!targetImageView && imageViews.count > 0) {
-        targetImageView = imageViews.firstObject;
-    }
-    
-    if (targetImageView) {
-        for (UIImageView *imgView in imageViews) {
-            if (imgView != targetImageView) {
-                imgView.hidden = YES;
-            }
-        }
-        
-        targetImageView.hidden = NO;
-        targetImageView.image = image;
-        targetImageView.tintColor = nil;
-        targetImageView.contentMode = UIViewContentModeScaleAspectFit;
-        
-        if (image.images && image.images.count > 0) {
-            [targetImageView startAnimating];
-        }
-    }
 }
 
 %hook UICollectionViewCell

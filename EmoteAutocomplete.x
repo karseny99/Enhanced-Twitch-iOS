@@ -653,8 +653,8 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
 - (void)textViewDidChange:(id)textView {
     %orig;
     
-    twab_PrepareAutocompleteContext((UIView *)self);
     UIView *inputView = (UIView *)self;
+    twab_PrepareAutocompleteContext(inputView);
     NSString *query = twab_GetCurrentQueryFromTextView((UITextView *)textView);
 
     if (query != nil && query.length > 0) {
