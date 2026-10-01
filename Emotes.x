@@ -1624,6 +1624,78 @@ static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
 
 %end
 
+/**
+ * Same logic for 'Copy & Send' button but using message's context menu
+ * imo it is less convenient but was implemented so... let it be here
+ */
+// @interface _TtC6Twitch24ChatMessageTableViewCell : UITableViewCell
+// - (void)copy:(id)sender;
+// @end
+
+// %hook _TtC6Twitch24ChatMessageTableViewCell
+
+// - (UIContextMenuConfiguration *)contextMenuInteraction:(id)interaction 
+//                          configurationForMenuAtLocation:(CGPoint)location {
+    
+
+//     UIContextMenuConfiguration *config = %orig(interaction, location);
+//     if (!config) {
+//         os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] orig returned nil config");
+//         return nil;
+//     }
+
+//     // ChannelChatViewController contains private IVAR ChannelIdentityInfo
+//     // similar to autocomplete logic we can extract current channelId 
+//     UIResponder *responder = self.superview; 
+//     Class targetClass = NSClassFromString(@"_TtC6Twitch25ChannelChatViewController");
+//     while (responder && ![responder isKindOfClass:targetClass]) {
+//         responder = responder.nextResponder;
+//     }
+//     UIViewController *chatVC = (UIViewController *)responder;
+
+//     NSString *channelId = twab_ExtractChannelIdentityInfo(chatVC);
+//     os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] Extracted channelID: %{public}@", channelId);
+
+//     if (!channelId) return config;
+
+//     __weak _TtC6Twitch24ChatMessageTableViewCell *weakSelf = self;
+
+//     UIContextMenuActionProvider origProvider = [config valueForKey:@"actionProvider"];
+
+//     UIContextMenuActionProvider newProvider = ^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
+//         UIMenu *origMenu = origProvider ? origProvider(suggestedActions) : nil;
+
+//         UIAction *copyAndSendAction = [UIAction actionWithTitle:@"Copy & Send"
+//                                                           image:[UIImage systemImageNamed:@"paperplane.fill"]
+//                                                      identifier:nil
+//                                                         handler:^(__kindof UIAction *action) {
+//             _TtC6Twitch24ChatMessageTableViewCell *strongSelf = weakSelf;
+//             if (!strongSelf) return;
+
+//             if ([strongSelf respondsToSelector:@selector(copy:)]) {
+//                 [strongSelf copy:nil];
+//             }
+
+//             NSString *copiedText = [UIPasteboard generalPasteboard].string;
+//             os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] Action clicked | Text: %{public}@", copiedText);
+
+//             if (copiedText.length > 0) {
+//                 twab_sendMessageGQL(channelId, copiedText);
+//             }
+//         }];
+
+//         NSMutableArray *items = [origMenu.children mutableCopy] ?: [NSMutableArray array];
+//         [items addObject:copyAndSendAction];
+
+//         return [origMenu menuByReplacingChildren:items];
+//     };
+
+//     [config setValue:newProvider forKey:@"actionProvider"];
+//     return config;
+// }
+
+// %end
+
 // ─── IRC tag injection ──────────────────────────────────────────────────────
 //
 // IRC tagged-PRIVMSG format:
