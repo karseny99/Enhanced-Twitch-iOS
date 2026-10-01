@@ -37,16 +37,13 @@
 #define TWAB_USE_RAW_GQL_QUERY 1
 
 #import <Foundation/Foundation.h>
-#import <os/log.h>
-#import <objc/runtime.h>
 #import <stdatomic.h>
 
-#import <UIKit/UIKit.h>
 #import <ImageIO/CGImageSource.h>
 #import <ImageIO/CGImageProperties.h>
 #import <MobileCoreServices/MobileCoreServices.h>
 
-
+#import "Emotes.h"
 #import "SettingsKeys.h"
 #import "NSURL+TwitchAdBlock.h"
 #import "NSData+TwitchAdBlock.h"
@@ -65,6 +62,9 @@ extern NSUserDefaults *tweakDefaults;
 extern TWABAutocompleteContext *activeContext;
 
 // ─── Emote registry ─────────────────────────────────────────────────────────
+
+NSString *const kTwitchBypassSuffix = @" \U000E0000";
+NSString *LastSentMessage = nil;
 
 static void twab_fetchNetworkEmotesForRoom(NSString *room, void (^completion)(void));
 
@@ -1465,6 +1465,40 @@ static NSDictionary *twab_processGQLResponse(NSDictionary *dict) {
 }
 %end
 
+static NSString *twab_CleanBaseText(NSString *text) {
+    if (!text) return @"";
+    
+    NSString *cleaned = text;
+    
+    if ([cleaned hasSuffix:kTwitchBypassSuffix]) {
+        cleaned = [cleaned substringToIndex:cleaned.length - kTwitchBypassSuffix.length];
+    } else if ([cleaned hasSuffix:@"\U000E0000"]) {
+        cleaned = [cleaned substringToIndex:cleaned.length - 1];
+    }
+    
+    return [cleaned stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+NSString *twab_bypassMessageDuplicate(NSString *currentMessage, NSString *lastSentMessage) {
+    if (!currentMessage) return @"";
+
+    NSString *baseCurrent = twab_CleanBaseText(currentMessage);
+    if (baseCurrent.length == 0) return @"";
+
+    NSString *result = baseCurrent;
+
+    if (lastSentMessage && [baseCurrent isEqualToString:twab_CleanBaseText(lastSentMessage)]) {
+        BOOL lastHadSuffix = [lastSentMessage hasSuffix:kTwitchBypassSuffix] || [lastSentMessage hasSuffix:@"\U000E0000"];
+        
+        if (!lastHadSuffix) {
+            result = [baseCurrent stringByAppendingString:kTwitchBypassSuffix];
+        }
+    }
+
+    LastSentMessage = [result copy];
+
+    return result;
+}
 
 /**
  * Twitch.ChatTranscriptView manages message swipe menu
@@ -1588,7 +1622,10 @@ static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
     NSString *copiedText = [UIPasteboard generalPasteboard].string;
 
     if (channelId && copiedText.length > 0) {
-        twab_sendMessageGQL(channelId, copiedText);
+        NSString *textToSend = twab_bypassMessageDuplicate(copiedText, LastSentMessage);
+        twab_sendMessageGQL(channelId, textToSend);
+        // Update lastMessage
+        os_log(OS_LOG_DEFAULT, "[TWAB-LastSent] LastMessage=%{public}@", LastSentMessage);
     }
 }
 

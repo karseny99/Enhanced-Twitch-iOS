@@ -44,16 +44,7 @@
  * for this exact room  
  */
 
-#import <os/log.h>
-#import <objc/runtime.h>
-#import <UIKit/UIKit.h>
-
-extern dispatch_queue_t twab_emoteQueue(void);
-extern NSString *const TWAB_GLOBAL_ROOM;
-extern NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *twab_roomEmotesStorage(void);
-extern void twab_touchRoomInLRU(NSString *roomId);
-extern void twab_loadChannelEmotes(NSString *roomId);
-extern NSURL *twab_computeEmoteCDNURL(NSString *provider, NSString *realId, BOOL animated, NSInteger requestedScale);
+#import "Emotes.h"
 
 @interface TWABAutocompleteContext : NSObject
 @property (nonatomic, copy) NSString *roomId;
@@ -91,7 +82,7 @@ static const NSInteger kMaxEmoteSuggestions = 20;
 // Autocomplete menu
 static TWABSuggestionsView *overlayView = nil;
 
-
+static __weak UITextView *inputChatViewText = nil;
 
 NSArray<NSDictionary *> *twab_searchEmotes(NSString *query, NSDictionary<NSString *, NSDictionary *> *roomWords) {
     if (!query || query.length == 0 || !roomWords || roomWords.count == 0) {
@@ -630,6 +621,11 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
     }
 }
 - (void)sendButtonTapped {
+    if (inputChatViewText.text.length > 0) {
+        NSString *processed = twab_bypassMessageDuplicate(inputChatViewText.text, LastSentMessage);
+        inputChatViewText.text = processed;
+        os_log(OS_LOG_DEFAULT, "[TWAB-LastSent] LastMessage=%{public}@", LastSentMessage);
+    }    
     %orig;
     if (overlayView) {
         overlayView.hidden = YES;
@@ -638,16 +634,18 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
 }
 
 - (BOOL)textView:(UITextView *)textView shouldChangeTextInRange:(NSRange)range replacementText:(NSString *)text {
-    BOOL result = %orig;
-    
     if ([text isEqualToString:@"\n"]) {
+        if (textView.text.length > 0) {
+            NSString *processed = twab_bypassMessageDuplicate(textView.text, LastSentMessage);
+            textView.text = processed;
+            os_log(OS_LOG_DEFAULT, "[TWAB-LastSent] LastMessage=%{public}@", LastSentMessage);
+        }
         if (overlayView) {
             overlayView.hidden = YES;
             overlayView.isExpanded = NO;
         }
     }
-    
-    return result;
+    return %orig;
 }
 
 - (void)textViewDidChange:(id)textView {
@@ -695,6 +693,11 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
             overlayView.isExpanded = NO; 
         }
     }
+}
+
+- (void)textViewDidBeginEditing:(UITextView *)textView {
+    %orig(textView);
+    inputChatViewText = textView;
 }
 
 - (void)textViewDidEndEditing:(id)textView {
