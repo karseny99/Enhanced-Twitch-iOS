@@ -1480,7 +1480,7 @@ static NSString *twab_CleanBaseText(NSString *text) {
 }
 
 NSString *twab_bypassMessageDuplicate(NSString *currentMessage, NSString *lastSentMessage) {
-    if (!currentMessage) return @"";
+    if (!currentMessage || currentMessage.length == 0) return @"";
 
     NSString *baseCurrent = twab_CleanBaseText(currentMessage);
     if (baseCurrent.length == 0) return @"";
@@ -1665,73 +1665,76 @@ static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
  * Same logic for 'Copy & Send' button but using message's context menu
  * imo it is less convenient but was implemented so... let it be here
  */
-// @interface _TtC6Twitch24ChatMessageTableViewCell : UITableViewCell
-// - (void)copy:(id)sender;
-// @end
+@interface _TtC6Twitch24ChatMessageTableViewCell : UITableViewCell
+- (void)copy:(id)sender;
+@end
 
-// %hook _TtC6Twitch24ChatMessageTableViewCell
+%hook _TtC6Twitch24ChatMessageTableViewCell
 
-// - (UIContextMenuConfiguration *)contextMenuInteraction:(id)interaction 
-//                          configurationForMenuAtLocation:(CGPoint)location {
+- (UIContextMenuConfiguration *)contextMenuInteraction:(id)interaction 
+                         configurationForMenuAtLocation:(CGPoint)location {
     
 
-//     UIContextMenuConfiguration *config = %orig(interaction, location);
-//     if (!config) {
-//         os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] orig returned nil config");
-//         return nil;
-//     }
+    UIContextMenuConfiguration *config = %orig(interaction, location);
+    if (!config) {
+        os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] orig returned nil config");
+        return nil;
+    }
 
-//     // ChannelChatViewController contains private IVAR ChannelIdentityInfo
-//     // similar to autocomplete logic we can extract current channelId 
-//     UIResponder *responder = self.superview; 
-//     Class targetClass = NSClassFromString(@"_TtC6Twitch25ChannelChatViewController");
-//     while (responder && ![responder isKindOfClass:targetClass]) {
-//         responder = responder.nextResponder;
-//     }
-//     UIViewController *chatVC = (UIViewController *)responder;
+    // ChannelChatViewController contains private IVAR ChannelIdentityInfo
+    // similar to autocomplete logic we can extract current channelId 
+    UIResponder *responder = self.superview; 
+    Class targetClass = NSClassFromString(@"_TtC6Twitch25ChannelChatViewController");
+    while (responder && ![responder isKindOfClass:targetClass]) {
+        responder = responder.nextResponder;
+    }
+    UIViewController *chatVC = (UIViewController *)responder;
 
-//     NSString *channelId = twab_ExtractChannelIdentityInfo(chatVC);
-//     os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] Extracted channelID: %{public}@", channelId);
+    NSString *channelId = twab_ExtractChannelIdentityInfo(chatVC);
+    os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] Extracted channelID: %{public}@", channelId);
 
-//     if (!channelId) return config;
+    if (!channelId) return config;
 
-//     __weak _TtC6Twitch24ChatMessageTableViewCell *weakSelf = self;
+    __weak _TtC6Twitch24ChatMessageTableViewCell *weakSelf = self;
 
-//     UIContextMenuActionProvider origProvider = [config valueForKey:@"actionProvider"];
+    UIContextMenuActionProvider origProvider = [config valueForKey:@"actionProvider"];
 
-//     UIContextMenuActionProvider newProvider = ^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
-//         UIMenu *origMenu = origProvider ? origProvider(suggestedActions) : nil;
+    UIContextMenuActionProvider newProvider = ^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
+        UIMenu *origMenu = origProvider ? origProvider(suggestedActions) : nil;
 
-//         UIAction *copyAndSendAction = [UIAction actionWithTitle:@"Copy & Send"
-//                                                           image:[UIImage systemImageNamed:@"paperplane.fill"]
-//                                                      identifier:nil
-//                                                         handler:^(__kindof UIAction *action) {
-//             _TtC6Twitch24ChatMessageTableViewCell *strongSelf = weakSelf;
-//             if (!strongSelf) return;
+        UIAction *copyAndSendAction = [UIAction actionWithTitle:@"Copy & Send"
+                                                          image:[UIImage systemImageNamed:@"paperplane.fill"]
+                                                     identifier:nil
+                                                        handler:^(__kindof UIAction *action) {
+            _TtC6Twitch24ChatMessageTableViewCell *strongSelf = weakSelf;
+            if (!strongSelf) return;
 
-//             if ([strongSelf respondsToSelector:@selector(copy:)]) {
-//                 [strongSelf copy:nil];
-//             }
+            if ([strongSelf respondsToSelector:@selector(copy:)]) {
+                [strongSelf copy:nil];
+            }
 
-//             NSString *copiedText = [UIPasteboard generalPasteboard].string;
-//             os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] Action clicked | Text: %{public}@", copiedText);
+            NSString *copiedText = [UIPasteboard generalPasteboard].string;
+            os_log(OS_LOG_DEFAULT, "[TWAB-ContextMenu] Action clicked | Text: %{public}@", copiedText);
 
-//             if (copiedText.length > 0) {
-//                 twab_sendMessageGQL(channelId, copiedText);
-//             }
-//         }];
+            if (copiedText.length > 0) {
+                NSString *textToSend = twab_bypassMessageDuplicate(copiedText, LastSentMessage);
+                twab_sendMessageGQL(channelId, textToSend);
+                // Update lastMessage
+                os_log(OS_LOG_DEFAULT, "[TWAB-LastSent] LastMessage=%{public}@", LastSentMessage);
+            }        
+        }];
 
-//         NSMutableArray *items = [origMenu.children mutableCopy] ?: [NSMutableArray array];
-//         [items addObject:copyAndSendAction];
+        NSMutableArray *items = [origMenu.children mutableCopy] ?: [NSMutableArray array];
+        [items addObject:copyAndSendAction];
 
-//         return [origMenu menuByReplacingChildren:items];
-//     };
+        return [origMenu menuByReplacingChildren:items];
+    };
 
-//     [config setValue:newProvider forKey:@"actionProvider"];
-//     return config;
-// }
+    [config setValue:newProvider forKey:@"actionProvider"];
+    return config;
+}
 
-// %end
+%end
 
 // ─── IRC tag injection ──────────────────────────────────────────────────────
 //
@@ -1997,8 +2000,8 @@ static NSString *twab_processGifLine(NSString *rawText, NSString *linePrefix, NS
             NSString *gifId = @"custom_gif";
             
             if (![tagsPart containsString:@"gifs="]) {
-                NSString *placeholder = @"[GIF]";
-                NSUInteger end = placeholder.length - 1; // 0-4 для "[GIF]"
+                NSString *placeholder = [rawGifUrl stringByReplacingOccurrencesOfString:@"https://" withString:@""];
+                NSUInteger end = placeholder.length > 0 ? placeholder.length - 1 : 0;
                 
                 NSString *gifTag = [NSString stringWithFormat:@"gifs=0-%lu|%@|%@", 
                                     (unsigned long)end, gifId, resolvedUrl];
@@ -2232,7 +2235,7 @@ static NSString *twab_buildNoticeFromClearMsg(NSString *line) {
         }
     }
 
-    NSString* result = [NSString stringWithFormat:@"@msg-id=delete_message_success :tmi.twitch.tv NOTICE %@ :The message (%@) from %@ is now deleted.", channel, msgText, user];
+    NSString* result = [NSString stringWithFormat:@"@msg-id=delete_message_success :tmi.twitch.tv NOTICE %@ :Message (%@) from %@ is now deleted.", channel, msgText, user];
     os_log(OS_LOG_DEFAULT, "[TWAB-ClearMessage] %{public}@", result);
     return result;
 }

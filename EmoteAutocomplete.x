@@ -622,8 +622,12 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
 }
 - (void)sendButtonTapped {
     if (inputChatViewText.text.length > 0) {
-        NSString *processed = twab_bypassMessageDuplicate(inputChatViewText.text, LastSentMessage);
-        inputChatViewText.text = processed;
+        // Work only for inputs without EmoteAttachments
+        if (![inputChatViewText.text containsString:@"\uFFFC"]) {
+            NSString *processed = twab_bypassMessageDuplicate(inputChatViewText.text, LastSentMessage);
+            inputChatViewText.text = processed;
+        }
+
         os_log(OS_LOG_DEFAULT, "[TWAB-LastSent] LastMessage=%{public}@", LastSentMessage);
     }    
     %orig;
@@ -636,9 +640,11 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
 - (BOOL)textView:(UITextView *)textView shouldChangeTextInRange:(NSRange)range replacementText:(NSString *)text {
     if ([text isEqualToString:@"\n"]) {
         if (textView.text.length > 0) {
-            NSString *processed = twab_bypassMessageDuplicate(textView.text, LastSentMessage);
-            textView.text = processed;
-            os_log(OS_LOG_DEFAULT, "[TWAB-LastSent] LastMessage=%{public}@", LastSentMessage);
+            if (![inputChatViewText.text containsString:@"\uFFFC"]) {
+                NSString *processed = twab_bypassMessageDuplicate(textView.text, LastSentMessage);
+                textView.text = processed;
+                os_log(OS_LOG_DEFAULT, "[TWAB-LastSent] LastMessage=%{public}@", LastSentMessage);
+            }
         }
         if (overlayView) {
             overlayView.hidden = YES;
