@@ -1655,7 +1655,7 @@ static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
     UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:actions];
     
     // performsFirstActionWithFullSwipe: YES / NO
-    config.performsFirstActionWithFullSwipe = NO; 
+    config.performsFirstActionWithFullSwipe = YES; 
     return config;
 }
 
@@ -2200,38 +2200,81 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     return [newTags stringByAppendingFormat:@"%@%@", lineMiddle, text];
 }
 
+/**
+ * Replace IRC CLEARMSG & CLEARCHAT with NOTICE
+ * so the <Message deleted> will not hide messages
+ * 
+ * NOTICE itself will be displayed in chat as a system message
+ */
+static NSString *twab_buildNoticeFromClearMsg(NSString *line) {
+    if (!line) return nil;
+
+    NSString *user = twab_extractTag(line, @"login");
+    if (!user || user.length == 0) user = @"User";
+
+    NSRange cmdRange = [line rangeOfString:@" CLEARMSG #"];
+    if (cmdRange.location == NSNotFound) return nil;
+
+    NSString *afterCmd = [line substringFromIndex:cmdRange.location + cmdRange.length];
+    NSRange spaceRange = [afterCmd rangeOfString:@" "];
+    if (spaceRange.location == NSNotFound) return nil;
+
+    NSString *channel = [@"#" stringByAppendingString:[afterCmd substringToIndex:spaceRange.location]];
+
+    NSString *msgText = @"";
+    NSString *afterChannel = [afterCmd substringFromIndex:spaceRange.location];
+    NSRange colonRange = [afterChannel rangeOfString:@" :"];
+    
+    if (colonRange.location != NSNotFound) {
+        msgText = [afterChannel substringFromIndex:colonRange.location + colonRange.length];
+        if (msgText.length > 10) {
+            msgText = [[msgText substringToIndex:10] stringByAppendingString:@"..."];
+        }
+    }
+
+    NSString* result = [NSString stringWithFormat:@"@msg-id=delete_message_success :tmi.twitch.tv NOTICE %@ :The message (%@) from %@ is now deleted.", channel, msgText, user];
+    os_log(OS_LOG_DEFAULT, "[TWAB-ClearMessage] %{public}@", result);
+    return result;
+}
+
+static NSString *twab_buildNoticeFromClearChat(NSString *line) {
+    if (!line) return nil;
+
+    NSString *durationSec = twab_extractTag(line, @"ban-duration");
+
+    NSRange cmdRange = [line rangeOfString:@" CLEARCHAT #"];
+    if (cmdRange.location == NSNotFound) return nil;
+
+    NSString *afterCmd = [line substringFromIndex:cmdRange.location + cmdRange.length];
+    NSRange spaceRange = [afterCmd rangeOfString:@" "];
+    if (spaceRange.location == NSNotFound) return nil;
+
+    NSString *channel = [@"#" stringByAppendingString:[afterCmd substringToIndex:spaceRange.location]];
+
+    NSString *afterChannel = [afterCmd substringFromIndex:spaceRange.location + 1];
+    if ([afterChannel hasPrefix:@":"]) {
+        afterChannel = [afterChannel substringFromIndex:1];
+    }
+
+    NSString *targetUser = [afterChannel stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (targetUser.length == 0) return nil;
+
+    NSString* result = nil;
+    if (durationSec.length > 0) {
+        result = [NSString stringWithFormat:@"@msg-id=msg_timedout :tmi.twitch.tv NOTICE %@ :%@ is timed out for %@ seconds.", channel, targetUser, durationSec];
+    } else {
+        result = [NSString stringWithFormat:@"@msg-id=msg_banned :tmi.twitch.tv NOTICE %@ :%@ is permanently banned.", channel, targetUser];
+    }
+    os_log(OS_LOG_DEFAULT, "[TWAB-ClearChat] %{public}@", result);
+    return result;
+}
+
 // Wrap the completion handler to rewrite each received text frame.
 //
 // The same WebSocket task can have its `receiveMessageWithCompletionHandler:`
 // reached through either the public class or the private subclass. Without
 // the associated-object marker, we'd double-wrap the handler whenever both
 // hook sites fire for the same call, processing the message twice.
-
-static void twab_markMessageDeleted(UIView *view, NSString *targetText) {
-    for (UIView *subview in view.subviews) {
-        NSString *accLabel = subview.accessibilityLabel;
-        if (accLabel && accLabel.length > 0) {
-            if ([accLabel containsString:targetText]) {
-                // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] Found target message in UI: %{public}@", targetText);
-                
-                UIView *targetView = subview;
-                while (targetView.superview) {
-                    NSString *cls = NSStringFromClass([targetView class]);
-                    if ([cls containsString:@"Cell"]) {
-                        break;
-                    }
-                    if ([targetView isKindOfClass:[UIWindow class]]) {
-                        targetView = subview; 
-                        break;
-                    }
-                    targetView = targetView.superview;
-                }
-                targetView.alpha = 0.5;
-            }
-        }
-        twab_markMessageDeleted(subview, targetText);
-    }
-}
 
 static char twab_handlerWrappedKey;
 
@@ -2260,39 +2303,18 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
         BOOL changed = NO;
         for (NSString *line in lines) {
             // twab_observeIRCLine(line);  
-            
             // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] frame: %{public}@", line);
-            if ([line containsString:@"CLEARMSG"]) {
-                
-                NSString *deletedText = nil;
-                NSRange clearmsgRange = [line rangeOfString:@" CLEARMSG "];
-                if (clearmsgRange.location != NSNotFound) {
-                    NSString *afterClear = [line substringFromIndex:clearmsgRange.location + clearmsgRange.length];
-                    NSRange colonRange = [afterClear rangeOfString:@" :"];
-                    if (colonRange.location != NSNotFound) {
-                        deletedText = [afterClear substringFromIndex:colonRange.location + 2];
-                    }
-                }
-                
-                if (deletedText && deletedText.length > 0) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        UIWindow *keyWindow = nil;
-                        for (UIWindow *win in [UIApplication sharedApplication].windows) {
-                            if (win.isKeyWindow) { keyWindow = win; break; }
-                        }
-                        if (!keyWindow) keyWindow = [UIApplication sharedApplication].windows.firstObject;
-                        
-                        if (keyWindow) {
-                            twab_markMessageDeleted(keyWindow, deletedText);
-                        }
-                    });
-                }
-                
-                changed = YES;
-                continue; 
-            }            
+            NSString *mod = nil;
+            if ([line containsString:@" CLEARMSG #"]) {
+                mod = twab_buildNoticeFromClearMsg(line);
+            }
+            else if ([line containsString:@" CLEARCHAT #"]) {
+                mod = twab_buildNoticeFromClearChat(line);
+            } 
+            else if([line containsString:@" PRIVMSG #"]) {
+                mod = twab_injectIRCEmotes(line);
+            } 
 
-            NSString *mod = twab_injectIRCEmotes(line);
             if (mod) { [out addObject:mod]; changed = YES; }
             else     { [out addObject:line]; }
         }
@@ -2307,15 +2329,6 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return wrapped;
 }
-
-%hook UICollectionViewCell
-
-- (void)prepareForReuse {
-    %orig;
-    self.alpha = 1.0;
-}
-%end
-
 
 // NSURLSessionWebSocketTask (public) is sometimes the dispatch target; the
 // concrete impl is __NSURLSessionWebSocketTask (private). Hook both.
