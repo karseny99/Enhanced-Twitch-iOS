@@ -19,11 +19,12 @@
 //      is evicted, its first-write-wins emote entries are removed too.
 //      Globals (TWAB_GLOBAL_ROOM) are never evicted.
 //
-// Known limitations:
-//   • Animated emotes render as a static first frame. Animation in this
-//     Twitch build is server-gated for the account; no client-side hook
-//     reaches the decision (verified via extensive ObjC swizzle attempts).
 
+// In order to show custom emotes in outgoing messages we can
+// add them into native sets. Implemented logic will inject emotes in 
+// gql "ChannelEmotes" response, specifically in channel follower list 
+// (you have to be the channel follower to use them)     
+// 
 // Since "ChannelEmotes" gql response does not contain
 // room-id we don't know which emote set needs to be injected
 // So for now there is two implemented ways to solve that using NSURLSession hook:
@@ -33,7 +34,8 @@
 // First approach works well but actually it's a race condition
 // Second approach requires replacing native persisted query
 // with raw one. It won't work if Twitch changes the response schema
-// By default using second approach
+// Second approach is used by default
+
 #define TWAB_USE_RAW_GQL_QUERY 1
 
 #import <Foundation/Foundation.h>
@@ -360,7 +362,7 @@ static BOOL twab_loadRoomCacheSync(NSString *roomId) {
 // Called once at startup
 // Deletes the room's emote cache if more than 30 days have passed since last usage
 // or there are more than 50 cached rooms already
-void CleanupEmoteCache(void) {
+static void CleanupEmoteCache(void) {
     dispatch_async(twab_emoteQueue(), ^{
 
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -1603,10 +1605,10 @@ static NSString *twab_ExtractChannelIdentityInfo(id chatVC) {
     return result;
 }
 
-static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
-    if (!cell) return;
+static void twab_HandleCopyAndSendWithText(NSString *copiedText, UIView *sourceView) {
+    if (copiedText.length == 0) return;
 
-    UIResponder *responder = cell.superview;
+    UIResponder *responder = sourceView;
     Class targetClass = NSClassFromString(@"_TtC6Twitch25ChannelChatViewController");
     while (responder && ![responder isKindOfClass:targetClass]) {
         responder = responder.nextResponder;
@@ -1615,11 +1617,6 @@ static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
     if (!chatVC) return;
 
     NSString *channelId = twab_ExtractChannelIdentityInfo(chatVC);
-
-    if ([cell respondsToSelector:@selector(copy:)]) {
-        [cell copy:nil];
-    }
-    NSString *copiedText = [UIPasteboard generalPasteboard].string;
 
     if (channelId && copiedText.length > 0) {
         NSString *textToSend = twab_bypassMessageDuplicate(copiedText, LastSentMessage);
@@ -1634,11 +1631,20 @@ static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     UISwipeActionsConfiguration *origConfig = %orig(tableView, indexPath);
     
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    __block NSString *capturedText = nil;
+    if (cell && [cell respondsToSelector:@selector(copy:)]) {
+        [cell copy:nil];
+        capturedText = [UIPasteboard generalPasteboard].string;
+    }
+
+    os_log(OS_LOG_DEFAULT, "[TWAB-SwipeMenu] CapturedText=%{public}@", capturedText);
     UIContextualAction *copySendAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
-                                                                                  title:@"Copy & Send"
-                                                                                handler:^(UIContextualAction *action, __kindof UIView *sourceView, void (^completionHandler)(BOOL)) {
-        UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-        if (cell) twab_HandleCopyAndSendForCell(cell);
+                                                                                title:@"Copy & Send"
+                                                                              handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+        if (capturedText.length > 0) {
+            twab_HandleCopyAndSendWithText(capturedText, sourceView);
+        }
         completionHandler(YES);
     }];
 
@@ -1663,7 +1669,6 @@ static void twab_HandleCopyAndSendForCell(UITableViewCell *cell) {
 
 /**
  * Same logic for 'Copy & Send' button but using message's context menu
- * imo it is less convenient but was implemented so... let it be here
  */
 @interface _TtC6Twitch24ChatMessageTableViewCell : UITableViewCell
 - (void)copy:(id)sender;
@@ -1768,10 +1773,13 @@ static NSString *twab_removeTag(NSString *tags, NSString *key) {
     NSString *atPrefix = [@"@" stringByAppendingString:prefix];  // @"@flags="
 
     for (NSString *comp in components) {
-        if ([comp hasPrefix:prefix] || [comp hasPrefix:atPrefix]) {
-            continue;
+        if ([comp hasPrefix:atPrefix]) {
+            [filtered addObject:[@"@" stringByAppendingString:prefix]];
+        } else if ([comp hasPrefix:prefix]) {
+            [filtered addObject:prefix];
+        } else {
+            [filtered addObject:comp];
         }
-        [filtered addObject:comp];
     }
 
     NSString *result = [filtered componentsJoinedByString:@";"];
@@ -1814,16 +1822,19 @@ static NSString *twab_removeTag(NSString *tags, NSString *key) {
 static BOOL twab_isMediaText(NSString *text) {
     if (!text.length || ![text containsString:@"https"]) return NO;
 
+    NSString *trimmedText = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmedText.length) return NO;
+
     static NSRegularExpression *mediaRegex = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-    NSString *pattern = @"https?://\\S*?(?:\\.(?:jpg|jpeg|png|gif|webp)|7tv\\.app/emotes/|kappa\\.lol/|kappalol\\.fun/|imgur\\.com/|giphy\\.com/)";
+        NSString *pattern = @"^https?://\\S*?(?:\\.(?:jpg|jpeg|png|gif|webp)(?:\\S*)?|7tv\\.app/emotes/\\S*|kappa\\.lol/\\S*|kappalol\\.fun/\\S*|imgur\\.com/\\S*|giphy\\.com/\\S*|ibb\\.co/\\S*)$";        
         mediaRegex = [NSRegularExpression regularExpressionWithPattern:pattern
                                                                 options:NSRegularExpressionCaseInsensitive
                                                                   error:nil];
     });
 
-    return [mediaRegex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)] != nil;
+    return [mediaRegex firstMatchInString:trimmedText options:0 range:NSMakeRange(0, trimmedText.length)] != nil;
 }
 
 static NSCache<NSString *, NSString *> *g7TvCache = nil;
@@ -1976,6 +1987,28 @@ static NSString *twab_resolveDirectMediaUrl(NSString *rawUrl) {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 5. ibb: ibb.co/<ID> -> i.ibb.co/<ID>/image.gif
+    // -------------------------------------------------------------------------
+    else if ([rawUrl containsString:@"ibb.co/"]) {
+        
+        NSRegularExpression *ibbRegex =
+            [NSRegularExpression regularExpressionWithPattern:@"https?://(?:www\\.)?ibb\\.co/([a-zA-Z0-9]+)"
+                                                       options:NSRegularExpressionCaseInsensitive
+                                                         error:nil];
+
+        NSTextCheckingResult *match =
+            [ibbRegex firstMatchInString:rawUrl
+                                    options:0
+                                        range:NSMakeRange(0, rawUrl.length)];
+
+        if (match && match.numberOfRanges > 1) {
+            NSString *fileId = [rawUrl substringWithRange:[match rangeAtIndex:1]];
+            targetUrl = [NSString stringWithFormat:@"https://i.ibb.co/%@/image.gif", fileId];
+            os_log(OS_LOG_DEFAULT, "[TWAB-GIF] Resolved ibb: %{public}@ -> %{public}@", rawUrl, targetUrl);
+        }
+    }
+
     return twab_urlWithProxy(targetUrl);
 }
 
@@ -2113,14 +2146,14 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     if (tagsEnd.location == NSNotFound) return nil;
 
     NSString *rawTags = [line substringToIndex:tagsEnd.location];
-    NSMutableString *tagsPart = [twab_removeTag(rawTags, @"flags") mutableCopy];    
+    NSMutableString *tagsPart = [rawTags mutableCopy];    
     
     NSString *middlePart = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
     
     // Show some media formats
     if (twab_isMediaText(rawText)) {
-        NSString *mediaUrl = twab_processGifLine(rawText, linePrefix, tagsPart, middlePart);
-        if(mediaUrl) return mediaUrl;
+        NSString *mediaLine = twab_processGifLine(rawText, linePrefix, tagsPart, middlePart);
+        if(mediaLine) return mediaLine;
     }
 
     NSString *roomId = twab_extractTag(tagsPart, @"room-id");
@@ -2235,7 +2268,7 @@ static NSString *twab_buildNoticeFromClearMsg(NSString *line) {
         }
     }
 
-    NSString* result = [NSString stringWithFormat:@"@msg-id=delete_message_success :tmi.twitch.tv NOTICE %@ :Message (%@) from %@ is now deleted.", channel, msgText, user];
+    NSString* result = [NSString stringWithFormat:@"@msg-id=delete_message_success :tmi.twitch.tv NOTICE %@ :Message (%@) from %@ was deleted.", channel, msgText, user];
     os_log(OS_LOG_DEFAULT, "[TWAB-ClearMessage] %{public}@", result);
     return result;
 }
@@ -2264,9 +2297,9 @@ static NSString *twab_buildNoticeFromClearChat(NSString *line) {
 
     NSString* result = nil;
     if (durationSec.length > 0) {
-        result = [NSString stringWithFormat:@"@msg-id=msg_timedout :tmi.twitch.tv NOTICE %@ :%@ is timed out for %@ seconds.", channel, targetUser, durationSec];
+        result = [NSString stringWithFormat:@"@msg-id=msg_timedout :tmi.twitch.tv NOTICE %@ :%@ was timed out for %@ seconds.", channel, targetUser, durationSec];
     } else {
-        result = [NSString stringWithFormat:@"@msg-id=msg_banned :tmi.twitch.tv NOTICE %@ :%@ is permanently banned.", channel, targetUser];
+        result = [NSString stringWithFormat:@"@msg-id=msg_banned :tmi.twitch.tv NOTICE %@ :%@ was permanently banned.", channel, targetUser];
     }
     os_log(OS_LOG_DEFAULT, "[TWAB-ClearChat] %{public}@", result);
     return result;
@@ -2315,7 +2348,24 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
                 mod = twab_buildNoticeFromClearChat(line);
             } 
             else if([line containsString:@" PRIVMSG #"]) {
-                mod = twab_injectIRCEmotes(line);
+
+                // removing flags (https://github.com/Chatterino/chatterino2/issues/1772)
+                NSString *processedLine = line;
+                NSRange tagsEnd = [line rangeOfString:@" :"];
+                if (tagsEnd.location != NSNotFound && [line hasPrefix:@"@"]) {
+                    NSString *rawTags = [line substringToIndex:tagsEnd.location];
+                    NSString *cleanTags = twab_removeTag(rawTags, @"flags");
+                    processedLine = [cleanTags stringByAppendingString:[line substringFromIndex:tagsEnd.location]];
+                }
+
+                NSString *injected = twab_injectIRCEmotes(processedLine);
+                if (injected) {
+                    mod = injected;
+                } else if (![processedLine isEqualToString:line]) {
+                    mod = processedLine;
+                } else {
+                    mod = nil;
+                }                
             } 
 
             if (mod) { [out addObject:mod]; changed = YES; }

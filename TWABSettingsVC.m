@@ -331,7 +331,7 @@ static const TWABLaunchOpt kLaunchOpts[] = {
 
             if (row == 1) {
                 return [self switchCellWithTitle:LOC(@"settings.emotes.proxy.title", @"Emotes via Proxy")
-                                        subtitle:LOC(@"settings.emotes.proxy.desc", @"Route custom emote requests through a dedicated proxy server.")
+                                        subtitle:LOC(@"settings.emotes.proxy.desc", @"Route custom emote and gif requests through a dedicated proxy server.")
                                             on:_emotesProxyEnabled
                                         action:@selector(emotesProxySwitchChanged:)
                                     identifier:@"EmotesProxySwitch"];

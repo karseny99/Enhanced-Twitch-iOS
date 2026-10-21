@@ -864,6 +864,8 @@ static void twab_checkClass(const char *name) {
   twab_checkClass("_TtC6Twitch20BrowseViewController");
   twab_checkClass("_TtC6Twitch30DiscoveryFeedTabViewController");
   twab_checkClass("_TtC6Twitch41DiscoveryFeedShelfContainerViewController");
+  twab_checkClass("_TtC6Twitch18ChatTranscriptView");
+  twab_checkClass("_TtC6Twitch24ChatMessageTableViewCell");
   // Evolve "Live" feed VC — not hooked today, but its presence confirms the
   // feed whose max-watchtime limit we neutralize and where feed display ads
   // live (candidate ivar for a future block: adStateManager).

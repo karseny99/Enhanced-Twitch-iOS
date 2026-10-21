@@ -17,6 +17,11 @@
  * compared to ~400 natives
  *
  * But since ':' is occupied by native autocomplete, '?' is used here 
+ * 
+ * 
+ * UPD: 
+ *      Twitch.EmoteManager has method (void)requestUserEmoteSetsUpdate
+ *      it triggers 'CurrentUserEmotes query
  */
 
 /** 

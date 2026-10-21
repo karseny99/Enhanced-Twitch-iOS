@@ -10,3 +10,4 @@ mobile_env
 *.json
 *.jsonl
 libs/
+ghidra_12.1.4_PUBLIC/
