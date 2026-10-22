@@ -662,6 +662,8 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
 - (void)textViewDidChange:(id)textView {
     %orig;
     
+    static NSString *lastSingleMatch = nil;
+
     UIView *inputView = (UIView *)self;
     twab_PrepareAutocompleteContext(inputView);
     NSString *query = twab_GetCurrentQueryFromTextView((UITextView *)textView);
@@ -681,6 +683,50 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
         };
         
         NSArray *searchResults = twab_searchEmotes(query, activeContext.roomEmotes);
+
+        /**
+         * Simple logic for emote autosubstition
+         * if there is only one option in searchResult left
+         * then substitute it without waiting for user's selection  
+         * although it looks twitchy
+         */
+        // if (searchResults.count == 1) {
+        //     NSString *match = searchResults.firstObject[@"word"];
+        //     if (weakTv) {
+        //         twab_ReplaceQueryInTextView(weakTv, match);
+        //         if (overlayView) {
+        //             overlayView.hidden = YES;
+        //             overlayView.isExpanded = NO;
+        //         }
+        //         return;
+        //     }
+        // }
+
+        /**
+         * Slightly more complex logic
+         * The substition occurs only if two consecutive 
+         * insertions resulted in a same single option
+         * 
+         * Example: roomEmotes = ["Starege", "EZ"]
+         * query = "s", searchResults = ["Starege"] <- do nothing 
+         * query = "st", searchResults = ["Starege"] <- substitute (one option for the 2nd time)
+         */
+        if (query.length >= 2 && searchResults.count == 1) {
+            NSString *match = searchResults.firstObject[@"word"];
+            if ([match isEqualToString:lastSingleMatch]) {
+                if (weakTv) twab_ReplaceQueryInTextView(weakTv, match);
+                if (overlayView) {
+                    overlayView.hidden = YES;
+                    overlayView.isExpanded = NO;
+                }
+                lastSingleMatch = nil;
+                return;
+            }
+            lastSingleMatch = match;
+        } else {
+            lastSingleMatch = nil;
+        }
+
         overlayView.items = searchResults;
         [overlayView reloadData];
         
@@ -699,6 +745,7 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
             if (overlayView) overlayView.hidden = YES;
         }
     } else {
+        lastSingleMatch = nil;
         if (overlayView) {
             overlayView.hidden = YES;
             overlayView.isExpanded = NO; 
