@@ -710,10 +710,13 @@ static void twab_ReplaceQueryInTextView(UITextView *tv, NSString *replacementTex
          * Example: roomEmotes = ["Starege", "EZ"]
          * query = "s", searchResults = ["Starege"] <- do nothing 
          * query = "st", searchResults = ["Starege"] <- substitute (one option for the 2nd time)
+         * 
+         * Also there is an autosubstition for case insensitive exact match 
          */
-        if (query.length >= 2 && searchResults.count == 1) {
+        if (searchResults.count == 1) {
             NSString *match = searchResults.firstObject[@"word"];
-            if ([match isEqualToString:lastSingleMatch]) {
+            if (([query caseInsensitiveCompare:match] == NSOrderedSame) || 
+                (query.length >= 2 && [match isEqualToString:lastSingleMatch])) {
                 if (weakTv) twab_ReplaceQueryInTextView(weakTv, match);
                 if (overlayView) {
                     overlayView.hidden = YES;
