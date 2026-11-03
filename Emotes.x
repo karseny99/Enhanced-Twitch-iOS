@@ -1822,7 +1822,11 @@ static NSString *twab_removeTag(NSString *tags, NSString *key) {
 static BOOL twab_isMediaText(NSString *text) {
     if (!text.length || ![text containsString:@"https"]) return NO;
 
-    NSString *trimmedText = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    os_log(OS_LOG_DEFAULT, "[TWAB-GIF-isMedia] text=%{public}@", text);
+    NSMutableCharacterSet *trimSet = [NSMutableCharacterSet whitespaceAndNewlineCharacterSet];
+    [trimSet addCharactersInString:@"\U000E0000"]; // duplicate bypass character should be trimmed
+
+    NSString *trimmedText = [text stringByTrimmingCharactersInSet:trimSet];
     if (!trimmedText.length) return NO;
 
     static NSRegularExpression *mediaRegex = nil;
@@ -2151,8 +2155,8 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSString *middlePart = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
     
     // Show some media formats
-    if (twab_isMediaText(rawText)) {
-        NSString *mediaLine = twab_processGifLine(rawText, linePrefix, tagsPart, middlePart);
+    if (twab_isMediaText(text)) {
+        NSString *mediaLine = twab_processGifLine(text, linePrefix, tagsPart, middlePart);
         if(mediaLine) return mediaLine;
     }
 
@@ -2244,7 +2248,7 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
  */
 static NSString *twab_buildNoticeFromClearMsg(NSString *line) {
     if (!line) return nil;
-
+    // os_log(OS_LOG_DEFAULT, "[TWAB-ClearMessage] incoming=%{public}@", line);
     NSString *user = twab_extractTag(line, @"login");
     if (!user || user.length == 0) user = @"User";
 
@@ -2275,7 +2279,7 @@ static NSString *twab_buildNoticeFromClearMsg(NSString *line) {
 
 static NSString *twab_buildNoticeFromClearChat(NSString *line) {
     if (!line) return nil;
-
+    // os_log(OS_LOG_DEFAULT, "[TWAB-ClearChat] incoming=%{public}@", line);
     NSString *durationSec = twab_extractTag(line, @"ban-duration");
 
     NSRange cmdRange = [line rangeOfString:@" CLEARCHAT #"];
@@ -2299,7 +2303,7 @@ static NSString *twab_buildNoticeFromClearChat(NSString *line) {
     if (durationSec.length > 0) {
         result = [NSString stringWithFormat:@"@msg-id=msg_timedout :tmi.twitch.tv NOTICE %@ :%@ was timed out for %@ seconds.", channel, targetUser, durationSec];
     } else {
-        result = [NSString stringWithFormat:@"@msg-id=msg_banned :tmi.twitch.tv NOTICE %@ :%@ was permanently banned.", channel, targetUser];
+        result = [NSString stringWithFormat:@"@msg-id=msg_timedout :tmi.twitch.tv NOTICE %@ :%@ was permanently banned.", channel, targetUser];
     }
     os_log(OS_LOG_DEFAULT, "[TWAB-ClearChat] %{public}@", result);
     return result;
