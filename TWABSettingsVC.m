@@ -89,6 +89,7 @@ extern NSArray<NSDictionary *> *twab_classDiagnostics(void);
 @property (nonatomic, assign) BOOL emotesEnabled;
 @property (nonatomic, assign) BOOL emotesProxyEnabled;
 @property (nonatomic, strong) NSString *emotesProxyUrl;
+@property (nonatomic, assign) BOOL pointAutoClaimEnabled;
 @property (nonatomic, assign) TWABProxyStatus proxyStatus;
 // Ordered list of custom proxies, mirroring TWABKeyAdBlockProxy (stored
 // as a newline-joined string). Each entry is one proxy address; the
@@ -117,9 +118,10 @@ extern NSArray<NSDictionary *> *twab_classDiagnostics(void);
         _proxyEnabled        = [tweakDefaults boolForKey:TWABKeyAdBlockProxyEnabled];
         _customProxyEnabled  = [tweakDefaults boolForKey:TWABKeyAdBlockCustomProxyEnabled];
         
-        _emotesEnabled       = [tweakDefaults objectForKey:TWABKeyEmotesEnabled] ? [tweakDefaults boolForKey:TWABKeyEmotesEnabled] : YES;
-        _emotesProxyEnabled  = [tweakDefaults objectForKey:TWABKeyEmotesProxyEnabled] ? [tweakDefaults boolForKey:TWABKeyEmotesProxyEnabled] : YES;
-        _emotesProxyUrl      = [tweakDefaults stringForKey:TWABKeyEmotesProxyUrl] ?: TWAB_DEFAULT_EMOTE_PROXY;
+        _emotesEnabled         = [tweakDefaults objectForKey:TWABKeyEmotesEnabled] ? [tweakDefaults boolForKey:TWABKeyEmotesEnabled] : YES;
+        _emotesProxyEnabled    = [tweakDefaults objectForKey:TWABKeyEmotesProxyEnabled] ? [tweakDefaults boolForKey:TWABKeyEmotesProxyEnabled] : YES;
+        _emotesProxyUrl        = [tweakDefaults stringForKey:TWABKeyEmotesProxyUrl] ?: TWAB_DEFAULT_EMOTE_PROXY;
+        _pointAutoClaimEnabled = [tweakDefaults boolForKey:TWABKeyPointAutoClaimEnabled] ? [tweakDefaults boolForKey:TWABKeyPointAutoClaimEnabled] : NO;
 
         _proxyStatus         = TWABProxyStatusUnknown;
         [self loadProxiesFromDefaults];
@@ -180,9 +182,10 @@ extern NSArray<NSDictionary *> *twab_classDiagnostics(void);
 //   0: Ad Block toggle           (always shown)
 //   1: Proxy + custom proxy      (only when ad block is on)
 //   2: Emotes toggle + reload    (always shown)
-//   3: Home: launch / stories / keep-live-feed
-//   4: Tools: export / import / diagnostics
-//   5: empty / version footer    (always shown — last section)
+//   3: Channel Points autoclaim  (always shown)
+//   4: Home: launch / stories / keep-live-feed
+//   5: Tools: export / import / diagnostics
+//   6: empty / version footer    (always shown — last section)
 
 // Launch Screen options. tabIndex < 0 means "use Twitch's default" (both
 // keys cleared). subTabIndex < 0 means "don't override sub-tab".
@@ -210,7 +213,7 @@ static const TWABLaunchOpt kLaunchOpts[] = {
 #define TWAB_LAUNCH_OPT_COUNT (sizeof(kLaunchOpts) / sizeof(kLaunchOpts[0]))
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 6;
+    return 7;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -226,9 +229,10 @@ static const TWABLaunchOpt kLaunchOpts[] = {
             if (_emotesProxyEnabled) count += 1;
             return count;
         }
-        case 3: return 3;  // launch dropdown + hide-stories toggle + watch-limit toggle
-        case 4: return 3;  // Tools: export, import, diagnostics
-        case 5: return 0;  // version footer only
+        case 3: return 1;
+        case 4: return 3;  // launch dropdown + hide-stories toggle + watch-limit toggle
+        case 5: return 3;  // Tools: export, import, diagnostics
+        case 6: return 0;  // version footer only
         default: return 0;
     }
 }
@@ -240,9 +244,10 @@ static const TWABLaunchOpt kLaunchOpts[] = {
         case 0: return LOC(@"settings.section.adblock", @"Ad Blocking");
         case 1: return self.adblockEnabled ? LOC(@"settings.section.proxy", @"Proxy") : nil;
         case 2: return LOC(@"settings.section.emotes", @"Emotes");
-        case 3: return LOC(@"settings.section.home", @"Home & Playback");
-        case 4: return LOC(@"settings.section.tools", @"Tools");
-        default: return nil;  // section 5 = version footer only
+        case 3: return LOC(@"settings.section.points", @"Channel Points");
+        case 4: return LOC(@"settings.section.home", @"Home & Playback");
+        case 5: return LOC(@"settings.section.tools", @"Tools");
+        default: return nil;  // section 6 = version footer only
     }
 }
 
@@ -360,6 +365,13 @@ static const TWABLaunchOpt kLaunchOpts[] = {
             return [UITableViewCell new];
         }
         case 3:
+            return [self switchCellWithTitle:LOC(@"settings.points.autoclaim.title", @"Auto-Claim Channel Points")
+                                    subtitle:LOC(@"settings.points.autoclaim.desc",
+                                                 @"Automatically claim bonus channel points when available.")
+                                         on:_pointAutoClaimEnabled
+                                     action:@selector(pointAutoClaimSwitchChanged:)
+                                 identifier:@"PointAutoClaimSwitch"];
+        case 4:
             if (indexPath.row == 0) return [self launchScreenDropdownCell];
             if (indexPath.row == 1)
                 return [self switchCellWithTitle:LOC(@"settings.hidestories.title",
@@ -376,7 +388,7 @@ static const TWABLaunchOpt kLaunchOpts[] = {
                                          on:[tweakDefaults boolForKey:TWABKeyDisableWatchLimit]
                                      action:@selector(disableWatchLimitSwitchChanged:)
                                  identifier:@"DisableWatchLimitSwitch"];
-        case 4:
+        case 5:
             if (indexPath.row == 0)
                 return [self actionCellWithTitle:LOC(@"settings.tools.export", @"Export Settings")
                                         subtitle:LOC(@"settings.tools.export.desc",
@@ -485,11 +497,11 @@ static const TWABLaunchOpt kLaunchOpts[] = {
         return;
     }
     
-    if (indexPath.section == 3 && indexPath.row == 0) {
+    if (indexPath.section == 4 && indexPath.row == 0) {
         [self presentLaunchScreenPicker:[tableView cellForRowAtIndexPath:indexPath]];
         return;
     }
-    if (indexPath.section == 4) {
+    if (indexPath.section == 5) {
         if (indexPath.row == 0)
             [self exportSettings:[tableView cellForRowAtIndexPath:indexPath]];
         else if (indexPath.row == 1)
@@ -927,6 +939,11 @@ static const NSInteger kProxyDownButtonTag = 0xAB02;
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 
+- (void)pointAutoClaimSwitchChanged:(UISwitch *)sw {
+    _pointAutoClaimEnabled = sw.on;
+    [tweakDefaults setBool:sw.on forKey:TWABKeyPointAutoClaimEnabled];
+}
+
 - (void)proxySwitchChanged:(UISwitch *)sw {
     [tweakDefaults setBool:sw.on forKey:TWABKeyAdBlockProxyEnabled];
     self.proxyEnabled = sw.on;
@@ -1071,7 +1088,8 @@ static NSArray<NSString *> *twab_exportKeys(void) {
     _emotesEnabled      = [tweakDefaults boolForKey:TWABKeyEmotesEnabled];
     _emotesProxyEnabled = [tweakDefaults boolForKey:TWABKeyEmotesProxyEnabled];
     _emotesProxyUrl     = [tweakDefaults stringForKey:TWABKeyEmotesProxyUrl] ?: TWAB_DEFAULT_EMOTE_PROXY;
-    
+    _pointAutoClaimEnabled = [tweakDefaults boolForKey:TWABKeyPointAutoClaimEnabled];
+
     [self loadProxiesFromDefaults];
     [self.tableView reloadData];
     if (self.proxyEnabled) [self refreshProxyStatus];

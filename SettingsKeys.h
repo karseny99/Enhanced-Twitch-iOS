@@ -19,6 +19,8 @@ extern NSString *const TWABKeyEmotesEnabled;
 extern NSString *const TWABKeyEmotesProxyEnabled;
 extern NSString *const TWABKeyEmotesProxyUrl;
 
+extern NSString *const TWABKeyPointAutoClaimEnabled;
+
 #define TWAB_DEFAULT_EMOTE_PROXY @"https://ext.rte.net.ru:8443/"
 // Integer index of the tab to land on at launch. Key absent (or value < 0)
 // means "use Twitch's default tab".

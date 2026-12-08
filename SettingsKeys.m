@@ -10,6 +10,7 @@ NSString *const TWABKeyAdBlockProxy              = @"TWAdBlockProxy";
 NSString *const TWABKeyEmotesEnabled             = @"TWEmotesEnabled";
 NSString *const TWABKeyEmotesProxyEnabled        = @"TWEmotesProxyEnabled";
 NSString *const TWABKeyEmotesProxyUrl            = @"TWEmotesProxyUrl";
+NSString *const TWABKeyPointAutoClaimEnabled     = @"TWABKeyPointAutoClaimEnabled";
 NSString *const TWABKeyLaunchTab                 = @"TWLaunchTab";
 NSString *const TWABKeyLaunchSubTab              = @"TWLaunchSubTab";
 NSString *const TWABKeyHideStories               = @"TWHideStories";

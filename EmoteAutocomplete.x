@@ -398,7 +398,7 @@ static void twab_UpdateOverlayPosition(UIView *inputView) {
         self.layer.cornerRadius = 10.0;
         self.clipsToBounds = YES;
         self.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
-        self.rowHeight = 40.0;
+        self.rowHeight = 50.0;
         self.showsVerticalScrollIndicator = YES;
         
         self.contentInset = UIEdgeInsetsMake(18.0, 0, 0, 0);

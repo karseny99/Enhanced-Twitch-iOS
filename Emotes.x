@@ -1832,7 +1832,7 @@ static BOOL twab_isMediaText(NSString *text) {
     static NSRegularExpression *mediaRegex = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSString *pattern = @"^https?://\\S*?(?:\\.(?:jpg|jpeg|png|gif|webp)(?:\\S*)?|7tv\\.app/emotes/\\S*|kappa\\.lol/\\S*|kappalol\\.fun/\\S*|imgur\\.com/\\S*|giphy\\.com/\\S*|ibb\\.co/\\S*)$";        
+        NSString *pattern = @"(?:^|[^\\S\\r\\n])https?://\\S*?(?:\\.(?:jpg|jpeg|png|gif|webp)\\S*|7tv\\.app/emotes/\\S*|kappa\\.lol/\\S*|kappalol\\.fun/\\S*|imgur\\.com/\\S*|giphy\\.com/\\S*|ibb\\.co/\\S*)(?=\\s|$)";
         mediaRegex = [NSRegularExpression regularExpressionWithPattern:pattern
                                                                 options:NSRegularExpressionCaseInsensitive
                                                                   error:nil];
@@ -2152,13 +2152,13 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     NSString *rawTags = [line substringToIndex:tagsEnd.location];
     NSMutableString *tagsPart = [rawTags mutableCopy];    
     
-    NSString *middlePart = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
+    // NSString *middlePart = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
     
-    // Show some media formats
-    if (twab_isMediaText(text)) {
-        NSString *mediaLine = twab_processGifLine(text, linePrefix, tagsPart, middlePart);
-        if(mediaLine) return mediaLine;
-    }
+    // // Show some media formats
+    // if (twab_isMediaText(text)) {
+    //     NSString *mediaLine = twab_processGifLine(text, linePrefix, tagsPart, middlePart);
+    //     if(mediaLine) return mediaLine;
+    // }
 
     NSString *roomId = twab_extractTag(tagsPart, @"room-id");
     if (roomId.length) twab_loadChannelEmotes(roomId);
@@ -2240,6 +2240,36 @@ static NSString *twab_injectIRCEmotes(NSString *line) {
     return [newTags stringByAppendingFormat:@"%@%@", lineMiddle, text];
 }
 
+static NSString *twab_buildMediaLine(NSString *line) {
+    if (![line hasPrefix:@"@"]) return nil;
+    NSRange privmsg = [line rangeOfString:@" PRIVMSG #"];
+    if (privmsg.location == NSNotFound) return nil;
+
+    NSRange textSep = [line rangeOfString:@" :"
+                                  options:0
+                                    range:NSMakeRange(privmsg.location,
+                                                      line.length - privmsg.location)];
+    if (textSep.location == NSNotFound) return nil;
+    NSUInteger textStart = textSep.location + 2;
+    if (textStart >= line.length) return nil;
+
+    NSString *rawText = [line substringFromIndex:textStart];
+    NSString *text = twab_cleanModifiers(rawText);
+    if (!twab_isMediaText(text)) return nil;
+
+    NSString *linePrefix = [line substringToIndex:textStart];
+
+    NSRange tagsEnd = [line rangeOfString:@" :"];
+    if (tagsEnd.location == NSNotFound) return nil;
+
+    NSString *rawTags = [line substringToIndex:tagsEnd.location];
+    NSMutableString *tagsPart = [rawTags mutableCopy];
+
+    NSString *middlePart = [line substringWithRange:NSMakeRange(tagsEnd.location, textStart - tagsEnd.location)];
+
+    return twab_processGifLine(text, linePrefix, tagsPart, middlePart);
+}
+
 /**
  * Replace IRC CLEARMSG & CLEARCHAT with NOTICE
  * so the <Message deleted> will not hide messages
@@ -2309,6 +2339,129 @@ static NSString *twab_buildNoticeFromClearChat(NSString *line) {
     return result;
 }
 
+void twab_claimChannelPointsGQL(NSString *channelId, NSString *claimId) {
+    if (channelId.length == 0 || claimId.length == 0) return;
+
+    NSDictionary *headers = GQLCachedHeaders;
+    if (!headers || (!headers[@"Authorization"] && !headers[@"authorization"])) {
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Error: No cached GQL headers or missing Authorization token!");
+        return;
+    }
+
+    NSURL *url = [NSURL URLWithString:@"https://gql.twitch.tv/gql"];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"POST";
+    [request setAllHTTPHeaderFields:headers];
+
+    NSDictionary *payload = @{
+        @"operationName": @"ClaimChannelPoints",
+        @"extensions": @{
+            @"clientLibrary": @{
+                @"name": @"apollo-ios",
+                @"version": @"1.25.6"
+            },
+            @"persistedQuery": @{
+                @"version": @1,
+                @"sha256Hash": @"bb04fa30fb690d918db7776b4734f6ae86cd88e3029b4dabcf677eab0f9855b1"
+            }
+        },
+        @"variables": @{
+            @"input": @{
+                @"channelID": channelId,
+                @"claimID": claimId
+            }
+        }
+    };
+
+    NSError *jsonError = nil;
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&jsonError];
+    if (jsonError || !jsonData) {
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] JSON Error: %{public}@", jsonError);
+        return;
+    }
+
+    request.HTTPBody = jsonData;
+
+    os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Claiming channel points: channelID=%{public}@, claimID=%{public}@", channelId, claimId);
+
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) {
+            os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Network Error: %{public}@", error);
+            return;
+        }
+
+        NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+        NSString *responseString = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Claim Response Status: %ld", (long)httpResponse.statusCode);
+        os_log(OS_LOG_DEFAULT, "[TWAB-GQL] Claim Response Body: %{public}@", responseString ?: @"<empty>");
+    }];
+
+    [task resume];
+}
+
+static void twab_handlePointsClaimAvailable(NSString *rawString) {
+    NSData *outerData = [rawString dataUsingEncoding:NSUTF8StringEncoding];
+    if (!outerData) {
+        return;
+    }
+
+    id outerObj = [NSJSONSerialization JSONObjectWithData:outerData options:0 error:nil];
+    if (![outerObj isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+
+    NSDictionary *notification = outerObj[@"notification"];
+    if (![notification isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+
+    NSString *notifType = notification[@"type"];
+    if (![notifType isKindOfClass:[NSString class]] || ![notifType isEqualToString:@"pubsub"]) {
+        return;
+    }
+
+    NSString *pubsubStr = notification[@"pubsub"];
+    if (![pubsubStr isKindOfClass:[NSString class]] || pubsubStr.length == 0) {
+        return;
+    }
+
+    NSData *innerData = [pubsubStr dataUsingEncoding:NSUTF8StringEncoding];
+    if (!innerData) {
+        return;
+    }
+
+    id innerObj = [NSJSONSerialization JSONObjectWithData:innerData options:0 error:nil];
+    if (![innerObj isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+
+    NSString *eventType = innerObj[@"type"];
+    if (![eventType isKindOfClass:[NSString class]] || ![eventType isEqualToString:@"claim-available"]) {
+        return;
+    }
+
+    NSDictionary *data = innerObj[@"data"];
+    if (![data isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+
+    NSDictionary *claim = data[@"claim"];
+    if (![claim isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+
+    NSString *claimID = claim[@"id"];
+    NSString *channelID = claim[@"channel_id"];
+    if (![claimID isKindOfClass:[NSString class]] || claimID.length == 0 ||
+        ![channelID isKindOfClass:[NSString class]] || channelID.length == 0) {
+        return;
+    }
+
+    os_log(OS_LOG_DEFAULT, "[TWAB-claim] channelID=%{public}@ claimID=%{public}@", channelID, claimID);
+    twab_claimChannelPointsGQL(channelID, claimID);
+}
+
 // Wrap the completion handler to rewrite each received text frame.
 //
 // The same WebSocket task can have its `receiveMessageWithCompletionHandler:`
@@ -2324,10 +2477,6 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
     if (!h) return h;
     if (objc_getAssociatedObject(h, &twab_handlerWrappedKey)) return h;
     twab_recvHandler wrapped = ^(NSURLSessionWebSocketMessage *msg, NSError *err) {
-        if (![tweakDefaults boolForKey:TWABKeyEmotesEnabled]) {
-            h(msg, err);
-            return;
-        }
         if (!msg || msg.type != NSURLSessionWebSocketMessageTypeString || !msg.string) {
             h(msg, err);
             return;
@@ -2335,6 +2484,14 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
         NSString *s = msg.string;
         unichar first = s.length ? [s characterAtIndex:0] : 0;
         if (first != '@' && first != ':' && first != 'P') {
+            // os_log(OS_LOG_DEFAULT, "[TWAB-pubsub] %{public}@", msg.string);
+            if([tweakDefaults boolForKey:TWABKeyPointAutoClaimEnabled]) {
+                twab_handlePointsClaimAvailable(s);
+            }
+            h(msg, err);
+            return;
+        }
+        if (![tweakDefaults boolForKey:TWABKeyEmotesEnabled]) {
             h(msg, err);
             return;
         }
@@ -2342,17 +2499,21 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
         NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:lines.count];
         BOOL changed = NO;
         for (NSString *line in lines) {
-            // twab_observeIRCLine(line);  
-            // os_log(OS_LOG_DEFAULT, "[TWAB-DBG] frame: %{public}@", line);
-            NSString *mod = nil;
             if ([line containsString:@" CLEARMSG #"]) {
-                mod = twab_buildNoticeFromClearMsg(line);
-            }
-            else if ([line containsString:@" CLEARCHAT #"]) {
-                mod = twab_buildNoticeFromClearChat(line);
-            } 
-            else if([line containsString:@" PRIVMSG #"]) {
-
+                NSString *mod = twab_buildNoticeFromClearMsg(line);
+                if (mod) {
+                    [out addObject:mod];
+                    changed = YES;
+                    continue;
+                }
+            } else if ([line containsString:@" CLEARCHAT #"]) {
+                NSString *mod = twab_buildNoticeFromClearChat(line);
+                if (mod) {
+                    [out addObject:mod];
+                    changed = YES;
+                    continue;
+                }
+            } else if ([line containsString:@" PRIVMSG #"]) {
                 // removing flags (https://github.com/Chatterino/chatterino2/issues/1772)
                 NSString *processedLine = line;
                 NSRange tagsEnd = [line rangeOfString:@" :"];
@@ -2362,18 +2523,29 @@ static twab_recvHandler twab_wrapHandler(twab_recvHandler h) {
                     processedLine = [cleanTags stringByAppendingString:[line substringFromIndex:tagsEnd.location]];
                 }
 
+                NSString *mediaLine = twab_buildMediaLine(processedLine);
+                if (mediaLine) {
+                    [out addObject:mediaLine];
+                    [out addObject:processedLine];
+                    changed = YES;
+                    continue;
+                }
+
                 NSString *injected = twab_injectIRCEmotes(processedLine);
                 if (injected) {
-                    mod = injected;
-                } else if (![processedLine isEqualToString:line]) {
-                    mod = processedLine;
-                } else {
-                    mod = nil;
-                }                
-            } 
+                    [out addObject:injected];
+                    changed = YES;
+                    continue;
+                }
 
-            if (mod) { [out addObject:mod]; changed = YES; }
-            else     { [out addObject:line]; }
+                if (![processedLine isEqualToString:line]) {
+                    [out addObject:processedLine];
+                    changed = YES;
+                    continue;
+                }
+            }
+
+            [out addObject:line];
         }
         if (changed) {
             NSString *joined = [out componentsJoinedByString:@"\r\n"];
